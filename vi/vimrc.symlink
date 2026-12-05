@@ -1,3 +1,13 @@
 set nocompatible
 set backspace=2
 set smartindent
+
+" Security hardening
+set nomodeline
+set modelines=0
+set noexrc
+set secure
+set noswapfile
+set nobackup
+set nowritebackup
+set viminfo='20,<0,s1,h

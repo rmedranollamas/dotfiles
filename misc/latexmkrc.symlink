@@ -1,7 +1,7 @@
-$pdflatex = 'pdflatex -interaction=nonstopmode -synctex=1 %O %S';
+$pdflatex = 'pdflatex -interaction=nonstopmode -synctex=1 %O -no-shell-escape %S';
 if ($^O eq 'darwin') {
     $pdf_previewer = 'open -a skim';
 } else {
-    $pdf_previewer = 'xdg-open %S 2>/dev/null &';
+    $pdf_previewer = 'start xdg-open %S';
 }
 $clean_ext = 'bbl rel %R-blx.bib %R.synctex.gz';

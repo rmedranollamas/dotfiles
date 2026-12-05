@@ -21,34 +21,33 @@ set -g status-keys emacs
 set -g extended-keys on
 set -g extended-keys-format csi-u
 
+# Security hardening: disable OSC 52 clipboard access, passthrough escapes, and automatic window renaming
+set -s set-clipboard off
+set -g allow-passthrough off
+setw -g allow-rename off
+
 # Enable mouse support
 set -g mouse on
 setw -g mouse on
 
-# Multi-platform Emacs copy-mode clipboard integration
+# Multi-platform Emacs copy-mode clipboard integration (explicit M-w / C-w only)
 if-shell -b 'command -v wl-copy >/dev/null 2>&1' {
   bind-key -T copy-mode M-w send-keys -X copy-pipe-and-cancel "wl-copy"
   bind-key -T copy-mode-emacs M-w send-keys -X copy-pipe-and-cancel "wl-copy"
   bind-key -T copy-mode C-w send-keys -X copy-pipe-and-cancel "wl-copy"
   bind-key -T copy-mode-emacs C-w send-keys -X copy-pipe-and-cancel "wl-copy"
-  bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel "wl-copy"
-  bind-key -T copy-mode-emacs MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel "wl-copy"
 } {
   if-shell -b 'command -v xclip >/dev/null 2>&1' {
     bind-key -T copy-mode M-w send-keys -X copy-pipe-and-cancel "xclip -selection clipboard -in"
     bind-key -T copy-mode-emacs M-w send-keys -X copy-pipe-and-cancel "xclip -selection clipboard -in"
     bind-key -T copy-mode C-w send-keys -X copy-pipe-and-cancel "xclip -selection clipboard -in"
     bind-key -T copy-mode-emacs C-w send-keys -X copy-pipe-and-cancel "xclip -selection clipboard -in"
-    bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel "xclip -selection clipboard -in"
-    bind-key -T copy-mode-emacs MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel "xclip -selection clipboard -in"
   } {
     if-shell -b 'command -v pbcopy >/dev/null 2>&1' {
       bind-key -T copy-mode M-w send-keys -X copy-pipe-and-cancel "pbcopy"
       bind-key -T copy-mode-emacs M-w send-keys -X copy-pipe-and-cancel "pbcopy"
       bind-key -T copy-mode C-w send-keys -X copy-pipe-and-cancel "pbcopy"
       bind-key -T copy-mode-emacs C-w send-keys -X copy-pipe-and-cancel "pbcopy"
-      bind-key -T copy-mode MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel "pbcopy"
-      bind-key -T copy-mode-emacs MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel "pbcopy"
     }
   }
 }

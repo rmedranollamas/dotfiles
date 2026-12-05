@@ -3,7 +3,8 @@
 \#*\#
 /.emacs.desktop
 /.emacs.desktop.lock
-.elc
+.emacs.desktop*
+*.elc
 auto-save-list/
 auto-saves/
 .saves/
@@ -17,19 +18,58 @@ elpa/
 transient/
 *.eld
 custom.el
+ido.last
+projectile.cache
+projectile-bookmarks.eld
+server/
+url/
+network-security.data
+recentf
+bookmarks
+places
+eshell/
 
 # Secrets, keys, and credentials
+*known_hosts*
+authorized_keys*
+google_compute_engine
+*.pub
 *.pem
 *.key
 id_*
 .env
 .env.*
+.envrc
 secrets.sh
 *.secret
+.netrc
+_netrc
+.authinfo
+.authinfo.*
+authinfo*
+*.age
+*.gpg
+*.asc
+*.kdbx
+*.kdb
+*.psafe3
 *.p12
 *.pfx
-known_hosts*
-authorized_keys*
+*.jks
+*.keystore
+*.ppk
+*.ovpn
+.git-credentials
+.gitcookies
+*credentials*.json
+application_default_credentials.json
+.npmrc
+.pypirc
+kubeconfig
+*.tfstate
+*.tfstate.*
+*.tfvars
+.*_history
 
 # Python ignores
 .venv/
@@ -62,8 +102,8 @@ Icon
 ._*
 .Spotlight-V100
 .Trashes
-*.swp
-*.lock
+*.sw[a-p]
+*.un~
 
 # Bazel ignores
 /bazel-*

@@ -3,27 +3,58 @@ logs/
 *.log
 
 # Sensitive keys and credentials
+*known_hosts*
+authorized_keys*
+google_compute_engine
+*.pub
 *.pem
 *.key
 id_*
-*.pub
-known_hosts*
-authorized_keys*
 .env
 .env.*
+.envrc
 secrets.sh
 *.secret
+.netrc
+_netrc
+.authinfo
+.authinfo.*
+authinfo*
+*.age
+*.gpg
+*.asc
+*.kdbx
+*.kdb
+*.psafe3
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.ppk
+*.ovpn
+.git-credentials
+.gitcookies
+*credentials*.json
+application_default_credentials.json
+.npmrc
+.pypirc
+kubeconfig
+*.tfstate
+*.tfstate.*
+*.tfvars
+.*_history
 
 # Editor backups and cache files
 *~
 \#*\#
 .#*
 *.bak
-*.swp
+*.sw[a-p]
+*.un~
 *.tmp
 *.DS_Store
 
-# Compiled Emacs Lisp & cache
+# Compiled Emacs Lisp & runtime state
 *.elc
 auto-save-list/
 auto-saves/
@@ -33,6 +64,18 @@ transient/
 *.eld
 custom.el
 .saves/
+ido.last
+projectile.cache
+projectile-bookmarks.eld
+server/
+url/
+tramp
+network-security.data
+recentf
+bookmarks
+places
+eshell/
+.emacs.desktop*
 
 # Python cache & virtual environments
 __pycache__/
