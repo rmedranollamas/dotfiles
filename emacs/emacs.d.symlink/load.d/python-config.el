@@ -1,18 +1,16 @@
 ;;; python-config.el --- python-mode configuration. -*- lexical-binding: t; -*-
 
-(defvar pipenv-projectile-after-switch-function)
+(defvar pipenv-with-projectile)
 (defvar eglot-server-programs)
-(declare-function pipenv-projectile-after-switch-extended "pipenv")
 
-;; Enable pipenv.
+;; Opt-in pipenv support only: never auto-activate on python-mode or Projectile
+;; switches, never load repo .env files, and never auto-spawn shells or REPLs.
 (use-package pipenv
-  :ensure t
+  :ensure nil
   :defer t
-  :hook ((python-mode . pipenv-mode)
-         (python-ts-mode . pipenv-mode))
   :init
-  (setq pipenv-projectile-after-switch-function
-        #'pipenv-projectile-after-switch-extended))
+  (setq pipenv-with-projectile nil)
+  (setenv "PIPENV_DONT_LOAD_ENV" "1"))
 
 ;; Modern Python LSP with Eglot (built-in in Emacs 29+).
 (use-package eglot

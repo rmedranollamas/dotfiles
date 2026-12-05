@@ -1,9 +1,12 @@
 ;;; behaviour-config.el --- Behavioural setup and configs. -*- lexical-binding: t; -*-
 
+(defvar dotfiles-emacs-state-dir)
+
 ;; Nuke trailing whitespaces before saving files.
 (add-hook 'before-save-hook #'delete-trailing-whitespace)
 
-;; Backups into a centralized directory.
+;; Backups into a centralized directory (non-sensitive local files only;
+;; TRAMP and sensitive paths are excluded in security-config.el).
 (setq backup-directory-alist '(("." . "~/.saves/"))
       backup-by-copying t
       delete-old-versions t
@@ -15,9 +18,11 @@
 (setq visible-bell t
       ring-bell-function 'ignore)
 
-;; IDO configuration deferred to after-init.
+;; IDO configuration deferred to after-init (state persisted outside repo).
 (require 'ido)
-(setq ido-enable-flex-matching t
+(setq ido-save-directory-list-file
+      (expand-file-name "ido.last" dotfiles-emacs-state-dir)
+      ido-enable-flex-matching t
       ido-everywhere t)
 (add-hook 'after-init-hook #'ido-mode)
 

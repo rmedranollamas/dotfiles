@@ -1,5 +1,25 @@
 ;;; early-init.el --- Early initialization configuration. -*- lexical-binding: t; -*-
 
+;; Private 0700 state directory outside the dotfiles repository for mutable Emacs state.
+(defconst dotfiles-emacs-state-dir
+  (file-name-as-directory
+   (expand-file-name
+    "emacs"
+    (let ((xdg-state (getenv "XDG_STATE_HOME")))
+      (if (and xdg-state (> (length xdg-state) 0))
+          xdg-state
+        (expand-file-name "~/.local/state")))))
+  "Private 0700 directory outside the dotfiles repo for mutable Emacs state.")
+
+(with-file-modes #o700
+  (make-directory dotfiles-emacs-state-dir t))
+(set-file-modes dotfiles-emacs-state-dir #o700)
+
+;; Redirect native-compilation cache outside the dotfiles repository.
+(when (fboundp 'startup-redirect-eln-cache)
+  (startup-redirect-eln-cache
+   (expand-file-name "eln-cache" dotfiles-emacs-state-dir)))
+
 ;; Set high GC threshold during init.
 (setq gc-cons-threshold most-positive-fixnum
       gc-cons-percentage 0.6)
@@ -8,12 +28,22 @@
 (defvar default-file-name-handler-alist file-name-handler-alist)
 (setq file-name-handler-alist nil)
 
-;; Restore GC threshold and file-name handlers after startup.
+;; Restore file-name-handler-alist in after-init-hook (before command-line-1
+;; opens CLI file arguments such as .gpg files), merging any handlers added
+;; during init rather than overwriting them.
+(add-hook 'after-init-hook
+          (lambda ()
+            (setq file-name-handler-alist
+                  (delete-dups
+                   (append file-name-handler-alist
+                           default-file-name-handler-alist))))
+          -90)
+
+;; Restore GC threshold after startup completes.
 (add-hook 'emacs-startup-hook
           (lambda ()
             (setq gc-cons-threshold 800000 ; 800KB default
-                  gc-cons-percentage 0.1
-                  file-name-handler-alist default-file-name-handler-alist)))
+                  gc-cons-percentage 0.1)))
 
 ;; Prefer loading newer compiled files.
 (setq load-prefer-newer t)
