@@ -4,6 +4,9 @@
 (require 'ansi-color)
 (defvar c-basic-offset)
 (defvar c-basic-indent)
+(defvar xterm-query-timeout)
+(defvar xterm-extra-capabilities)
+(declare-function treesit-ready-p "treesit" (lang &optional quiet))
 
 ;; Custom configurations for the interface.
 (blink-cursor-mode 0)
@@ -19,17 +22,19 @@
 (add-hook 'prog-mode-hook #'display-line-numbers-mode)
 (add-hook 'text-mode-hook #'display-line-numbers-mode)
 
-;; Load Monokai theme safely.
+;; Load built-in Modus Vivendi theme safely (never bypass confirmation with NO-CONFIRM = t).
+;; Third-party `monokai-theme' is opt-in only and requires approval in `custom-safe-themes'.
 (use-package monokai-theme
-  :ensure t
-  :defer t
-  :init
-  (when (member 'monokai (custom-available-themes))
-    (ignore-errors (load-theme 'monokai t))))
+  :ensure nil
+  :defer t)
 
-;; Rainbow delimiters on programming modes.
+(when (member 'modus-vivendi (custom-available-themes))
+  (load-theme 'modus-vivendi nil))
+
+;; Rainbow delimiters on programming modes (only when already installed).
 (use-package rainbow-delimiters
-  :ensure t
+  :ensure nil
+  :if (locate-library "rainbow-delimiters")
   :hook (prog-mode . rainbow-delimiters-mode))
 
 ;; Indentation.

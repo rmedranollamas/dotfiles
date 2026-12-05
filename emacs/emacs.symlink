@@ -7,23 +7,41 @@
 (set-selection-coding-system 'utf-8)
 (prefer-coding-system 'utf-8)
 
-;; Keep custom settings out of init file.
-(setq custom-file (expand-file-name "custom.el" user-emacs-directory))
-(when (file-exists-p custom-file)
-  (load custom-file t))
+;; Fallback definition if early-init.el was not loaded.
+(defvar dotfiles-emacs-state-dir
+  (file-name-as-directory
+   (expand-file-name
+    "emacs"
+    (let ((xdg-state (getenv "XDG_STATE_HOME")))
+      (if (and xdg-state (> (length xdg-state) 0))
+          xdg-state
+        (expand-file-name "~/.local/state")))))
+  "Private 0700 directory outside the dotfiles repo for mutable Emacs state.")
 
-;; Load security configuration before package setup.
-(let ((security-file (expand-file-name "load.d/security-config" user-emacs-directory)))
-  (when (file-exists-p (concat security-file ".el"))
-    (load security-file nil t)))
+(with-file-modes #o700
+  (make-directory dotfiles-emacs-state-dir t))
+(set-file-modes dotfiles-emacs-state-dir #o700)
 
-;; Load package config.
-(load (expand-file-name "config/0package-config" user-emacs-directory))
+;; Load security configuration FIRST and UNCONDITIONALLY (fail closed if missing)
+;; before package initialization, modular configs, or custom.el.
+(load (expand-file-name "load.d/security-config" user-emacs-directory) nil t)
 
-;; Load all modular configuration files in ~/.emacs.d/load.d/ dynamically.
+;; Keep custom settings outside the dotfiles repository (loaded LAST below).
+(setq custom-file (expand-file-name "custom.el" dotfiles-emacs-state-dir))
+
+;; Load package config second, after security hardening is active.
+(load (expand-file-name "config/0package-config" user-emacs-directory) nil t)
+
+;; Load remaining modular configuration files in ~/.emacs.d/load.d/ alphabetically,
+;; using a strict end-of-string regex and skipping security-config.el.
 (let ((load-directory (expand-file-name "load.d" user-emacs-directory)))
   (when (file-directory-p load-directory)
-    (dolist (file (directory-files load-directory t "\\.el$"))
-      (unless (or (string-prefix-p "." (file-name-nondirectory file))
-                  (string-suffix-p "~" file))
-        (load (file-name-sans-extension file) nil t)))))
+    (dolist (file (directory-files load-directory t "\\.el\\'"))
+      (let ((base (file-name-nondirectory file)))
+        (unless (or (string-prefix-p "." base)
+                    (string= base "security-config.el"))
+          (load (file-name-sans-extension file) nil t))))))
+
+;; Load user customizations LAST, only if the file exists.
+(when (file-exists-p custom-file)
+  (load custom-file t t))

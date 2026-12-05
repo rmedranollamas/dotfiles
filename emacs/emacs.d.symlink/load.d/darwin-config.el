@@ -9,7 +9,8 @@
   ;; Import environment variables from shell in GUI mode.
   (when (memq window-system '(mac ns x))
     (use-package exec-path-from-shell
-      :ensure t
+      :ensure nil
+      :if (locate-library "exec-path-from-shell")
       :config
       (setq exec-path-from-shell-arguments '("-l"))
       (add-to-list 'exec-path-from-shell-variables "LC_ALL")
