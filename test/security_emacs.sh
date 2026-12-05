@@ -42,11 +42,11 @@ get_mode() {
   stat -c "%a" "$target" 2>/dev/null || stat -f "%Lp" "$target" 2>/dev/null || return 1
 }
 
-# Execute Elisp code read from stdin inside isolated batch Emacs with early-init + .emacs.
-run_emacs_batch_stdin() {
-  local script_file
-  script_file="$(mktemp "${SANDBOX_HOME}/eval_XXXXXX.el")"
-  cat > "${script_file}"
+# Execute Elisp code from a file inside isolated batch Emacs with early-init + .emacs.
+# (Avoids heredocs inside $(...) which fail under macOS Bash 3.2 parser.)
+EVAL_SCRIPT="${SANDBOX_HOME}/eval_probe.el"
+run_emacs_batch_file() {
+  local script_file="$1"
   local rc=0
   env -u XDG_RUNTIME_DIR \
     HOME="${SANDBOX_HOME}" \
@@ -68,7 +68,7 @@ info "1. SEC-020: Clean startup, zero repo writes, and private 0700 state redire
 REPO_EMACS_D="${PROJECT_ROOT}/emacs/emacs.d.symlink"
 BEFORE_TREE="$(find "${REPO_EMACS_D}" -mindepth 1 | sort)"
 
-if STARTUP_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (run-hooks 'after-init-hook)
 (run-hooks 'emacs-startup-hook)
 (let* ((state (file-name-as-directory (expand-file-name dotfiles-emacs-state-dir)))
@@ -105,7 +105,7 @@ if STARTUP_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
         (kill-emacs 1))
     (princ "STATE_PATHS_OK=t\n")))
 EOF
-); then
+if STARTUP_OUT=$(run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   STARTUP_RC=0
 else
   STARTUP_RC=$?
@@ -138,7 +138,7 @@ cat <<'EOF' > "${SENTINEL_CUSTOM}"
 (defvar dotfiles-test-custom-after-ui (featurep 'ui-config))
 EOF
 
-if ORDER_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (let* ((files (delq nil (mapcar #'car (reverse load-history))))
        (sec-indices nil)
        (pkg-idx nil)
@@ -164,7 +164,7 @@ if ORDER_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
   (princ (format "CUSTOM_SAW_SEC=%S\n" (bound-and-true-p dotfiles-test-custom-saw-security)))
   (princ (format "CUSTOM_AFTER_UI=%S\n" (bound-and-true-p dotfiles-test-custom-after-ui))))
 EOF
-); then
+if ORDER_OUT=$(run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   ORDER_RC=0
 else
   ORDER_RC=$?
@@ -212,7 +212,7 @@ assert_contains "security-config" "${MISSING_OUT}" "Failure diagnostics identify
 # ------------------------------------------------------------------------------
 info "3. SEC-005: Strict package signatures, NonGNU ELPA, priorities, pinning, no auto-ensure"
 
-if PKG_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (let* ((has-gnu (equal (cdr (assoc "gnu" package-archives)) "https://elpa.gnu.org/packages/"))
        (has-nongnu (equal (cdr (assoc "nongnu" package-archives)) "https://elpa.nongnu.org/nongnu/"))
        (has-melpa-stable (equal (cdr (assoc "melpa-stable" package-archives)) "https://stable.melpa.org/packages/"))
@@ -242,7 +242,7 @@ if PKG_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
   (princ (format "NO_LEGACY_ENSURE_FN=%S\n" (not (fboundp 'dotfiles-use-package-ensure))))
   (princ (format "INTERACTIVE_INSTALLER=%S\n" (commandp 'dotfiles-install-packages))))
 EOF
-); then
+if PKG_OUT=$(run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   PKG_RC=0
 else
   PKG_RC=$?
@@ -277,7 +277,7 @@ cat <<EOF > "${UNTRUSTED_EL}"
 (defun benign-fn () 42)
 EOF
 
-if FLY_OUT=$(TEST_EL="${UNTRUSTED_EL}" run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (require 'cl-lib)
 (let ((buf (find-file-noselect (getenv "TEST_EL"))))
   (with-current-buffer buf
@@ -304,7 +304,7 @@ if FLY_OUT=$(TEST_EL="${UNTRUSTED_EL}" run_emacs_batch_stdin <<'EOF' 2>&1
                       (memq 'javascript-eslint disabled)
                       t))))
 EOF
-); then
+if FLY_OUT=$(TEST_EL="${UNTRUSTED_EL}" run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   FLY_RC=0
 else
   FLY_RC=$?
@@ -326,7 +326,7 @@ fi
 # ------------------------------------------------------------------------------
 info "5. SEC-003 & SEC-046: AUCTeX auto/style load disabled & no unquoted macOS viewer"
 
-if TEX_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (princ (format "TEX_AUTO_LOCAL_BOUND=%S VAL=%S\n" (boundp 'TeX-auto-local) (bound-and-true-p TeX-auto-local)))
 (princ (format "TEX_STYLE_LOCAL_BOUND=%S VAL=%S\n" (boundp 'TeX-style-local) (bound-and-true-p TeX-style-local)))
 (princ (format "TEX_PARSE_SELF_BOUND=%S VAL=%S\n" (boundp 'TeX-parse-self) (bound-and-true-p TeX-parse-self)))
@@ -338,7 +338,7 @@ if TEX_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
   (princ (format "DARWIN_VIEWER=%S\n" TeX-view-program-selection))
   (princ (format "DARWIN_CUSTOM_LIST=%S\n" TeX-view-program-list)))
 EOF
-); then
+if TEX_OUT=$(run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   TEX_RC=0
 else
   TEX_RC=$?
@@ -369,7 +369,7 @@ fi
 # ------------------------------------------------------------------------------
 info "6. SEC-004: pipenv auto-activation removed and PIPENV_DONT_LOAD_ENV=1"
 
-if PY_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (princ (format "PIPENV_PROJ_BOUND=%S VAL=%S\n"
                (boundp 'pipenv-with-projectile)
                (bound-and-true-p pipenv-with-projectile)))
@@ -378,7 +378,7 @@ if PY_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
                (and (not (memq 'pipenv-mode (bound-and-true-p python-mode-hook)))
                     (not (memq 'pipenv-mode (bound-and-true-p python-ts-mode-hook))))))
 EOF
-); then
+if PY_OUT=$(run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   PY_RC=0
 else
   PY_RC=$?
@@ -441,7 +441,7 @@ info "8. SEC-021: Backup predicate and find-file-hook auto-save disabling"
 NORMAL_FILE="${SANDBOX_HOME}/notes.txt"
 printf 'hello notes\n' > "${NORMAL_FILE}"
 
-if SENS_OUT=$(TEST_NORMAL_FILE="${NORMAL_FILE}" run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (run-hooks 'after-init-hook)
 (princ (format "TRAMP_BACKUP_NIL=%S\n" (null tramp-backup-directory-alist)))
 (princ (format "TRAMP_AUTOSAVE_NIL=%S\n" (null tramp-auto-save-directory)))
@@ -493,7 +493,7 @@ if SENS_OUT=$(TEST_NORMAL_FILE="${NORMAL_FILE}" run_emacs_batch_stdin <<'EOF' 2>
                            (expand-file-name buffer-auto-save-file-name))))))
     (kill-buffer buf)))
 EOF
-); then
+if SENS_OUT=$(TEST_NORMAL_FILE="${NORMAL_FILE}" run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   SENS_RC=0
 else
   SENS_RC=$?
@@ -513,7 +513,7 @@ assert_contains "NORMAL_AUTOSAVE_OK=t" "${SENS_OUT}" "Normal file retains auto-s
 # ------------------------------------------------------------------------------
 info "9. SEC-043: server-socket-dir isolated in state dir (not /tmp) with mode 0700"
 
-if SRV_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (princ (format "SERVER_TCP=%S\n" server-use-tcp))
 (princ (format "SERVER_SOCKET_DIR=%s\n" server-socket-dir))
 (princ (format "IN_STATE_DIR=%S\n"
@@ -522,7 +522,7 @@ if SRV_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
 (princ (format "NOT_IN_TMP=%S\n"
                (not (string-prefix-p "/tmp/" (expand-file-name server-socket-dir)))))
 EOF
-); then
+if SRV_OUT=$(run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   SRV_RC=0
 else
   SRV_RC=$?
@@ -543,7 +543,7 @@ assert_eq "700" "${srv_mode}" "server-socket-dir has strict 0700 permissions"
 # ------------------------------------------------------------------------------
 info "10. SEC-044: file-name-handler-alist restored in after-init-hook and merges custom handlers"
 
-if HANDLER_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (let ((custom-entry (cons "\\`dotfiles-test-scheme://" #'ignore)))
   (push custom-entry file-name-handler-alist)
   (let ((before-has-epa (rassq 'epa-file-handler file-name-handler-alist)))
@@ -564,7 +564,7 @@ if HANDLER_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
         (princ (format "GC_STILL_HIGH_BEFORE_STARTUP=%S\n" gc-still-high))
         (princ (format "GC_RESTORED_ON_STARTUP=%S\n" gc-restored))))))
 EOF
-); then
+if HANDLER_OUT=$(run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   HANDLER_RC=0
 else
   HANDLER_RC=$?
@@ -583,7 +583,7 @@ assert_contains "GC_RESTORED_ON_STARTUP=t" "${HANDLER_OUT}" "GC threshold restor
 # ------------------------------------------------------------------------------
 info "11. SEC-045: EasyPG external pinentry ('ask) and password-cache-expiry <= 16"
 
-if EPG_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
+cat <<'EOF' > "${EVAL_SCRIPT}"
 (princ (format "EPG_PINENTRY=%S\n" epg-pinentry-mode))
 (princ (format "PW_EXPIRY_OK=%S VAL=%S\n"
                (and (integerp password-cache-expiry)
@@ -593,7 +593,7 @@ if EPG_OUT=$(run_emacs_batch_stdin <<'EOF' 2>&1
 (princ (format "AUTH_SOURCES=%S\n" auth-sources))
 (princ (format "EPA_INHIBIT_AUTOSAVE=%S\n" epa-file-inhibit-auto-save))
 EOF
-); then
+if EPG_OUT=$(run_emacs_batch_file "${EVAL_SCRIPT}" 2>&1); then
   EPG_RC=0
 else
   EPG_RC=$?

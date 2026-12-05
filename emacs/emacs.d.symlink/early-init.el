@@ -15,8 +15,9 @@
   (make-directory dotfiles-emacs-state-dir t))
 (set-file-modes dotfiles-emacs-state-dir #o700)
 
-;; Redirect native-compilation cache outside the dotfiles repository.
-(when (fboundp 'startup-redirect-eln-cache)
+;; Redirect native-compilation cache outside the dotfiles repository when native-comp is active.
+(when (and (fboundp 'startup-redirect-eln-cache)
+           (boundp 'native-comp-eln-load-path))
   (startup-redirect-eln-cache
    (expand-file-name "eln-cache" dotfiles-emacs-state-dir)))
 
