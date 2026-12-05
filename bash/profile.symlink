@@ -1,4 +1,5 @@
 # -*- mode: sh -*-
+# shellcheck shell=bash
 # Generic config for login shells.
 
 export DOTFILES_PROFILE_LOADED=1
@@ -38,9 +39,53 @@ dedup_path() {
   export PATH
 }
 
+_source_private_file() {
+  local target="$1"
+  local strict_mode="${2:-0}"
+  local info owner mode my_uid
+
+  [ -e "$target" ] || [ -L "$target" ] || return 0
+
+  if [ -L "$target" ] || [ ! -f "$target" ]; then
+    printf 'dotfiles warning: refusing to source %s (must be a regular non-symlink file)\n' "$target" >&2
+    return 1
+  fi
+
+  [ -r "$target" ] || return 0
+
+  info="$(stat -c '%u %a' "$target" 2>/dev/null || stat -f '%u %Lp' "$target" 2>/dev/null || true)"
+  owner="${info%% *}"
+  mode="${info#* }"
+  my_uid="${UID:-$(id -u)}"
+
+  if [ -z "$info" ] || [ ! -O "$target" ] || [ "$owner" != "$my_uid" ]; then
+    printf 'dotfiles warning: refusing to source %s (not owned by current user)\n' "$target" >&2
+    return 1
+  fi
+
+  if [ "$strict_mode" = "1" ]; then
+    case "$mode" in
+      400|600) ;;
+      *)
+        printf 'dotfiles warning: refusing to source %s (mode %s is too permissive; run chmod 600 %s)\n' "$target" "$mode" "$target" >&2
+        return 1
+        ;;
+    esac
+  else
+    case "$mode" in
+      ""|*[!0-7]*|*[2367]?|*[2367])
+        printf 'dotfiles warning: refusing to source %s (mode %s is group/world-writable)\n' "$target" "$mode" >&2
+        return 1
+        ;;
+    esac
+  fi
+
+  # shellcheck disable=SC1090
+  . "$target"
+}
+
 export EDITOR='emacsclient -nw'
 export GOPATH="${HOME}/go"
-export RESEARCH_MODEL='deep-research-max-preview-04-2026'
 export NVM_DIR="${HOME}/.nvm"
 
 # Locale configuration (guard against missing locales on macOS)
@@ -51,27 +96,22 @@ case "${LC_ALL:-}" in
   "" | en_CH*) export LC_ALL="en_US.UTF-8" ;;
 esac
 
-path_prepend "${HOME}/.bin"
 path_prepend "${HOME}/.local/bin"
-path_prepend "${HOME}/.antigravity/antigravity/bin"
+path_append "${HOME}/.bin"
 path_append '/usr/local/go/bin'
 path_append "${GOPATH}/bin"
 
-if [ -d "${NVM_DIR}/versions/node" ]; then
-  for node_dir in "${NVM_DIR}"/versions/node/*/bin; do
-    [ -d "${node_dir}" ] && path_prepend "${node_dir}"
-  done
-  unset node_dir
-fi
-
 if [ -r "${HOME}/.cargo/env" ]; then
+  # shellcheck disable=SC1091
   . "${HOME}/.cargo/env"
 fi
 
-if [ -r "${HOME}/.config/shell/secrets.sh" ]; then
-  . "${HOME}/.config/shell/secrets.sh"
-fi
+# Optional untracked machine-local configuration
+_source_private_file "${HOME}/.config/shell/local.sh" 0 || true
+
+# Optional untracked secrets (must be regular non-symlink file owned by user with mode 600/400)
+_source_private_file "${HOME}/.config/shell/secrets.sh" 1 || true
 
 dedup_path
 
-unset -f path_contains path_prepend path_append dedup_path
+unset -f path_contains path_prepend path_append dedup_path _source_private_file

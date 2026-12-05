@@ -9,6 +9,7 @@ set mark-directories on
 set mark-symlinked-directories on
 set visible-stats on
 set bell-style none
+set enable-bracketed-paste on
 
 # History substring search with Up and Down arrows
 "\e[A": history-search-backward
