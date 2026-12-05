@@ -294,7 +294,7 @@ fi
 
 if command -v git >/dev/null 2>&1; then
   git_rc=0
-  git_err=$(git config --file "${PROJECT_ROOT}/git/gitconfig.symlink" --list >/dev/null 2>&1) || git_rc=$?
+  git_err=$(git config --file "${PROJECT_ROOT}/git/gitconfig.symlink" --list 2>&1) || git_rc=$?
   if [[ "$git_rc" -eq 0 ]]; then
     pass "Git config syntax (git config --list): git/gitconfig.symlink"
   else
