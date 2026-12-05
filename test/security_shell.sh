@@ -63,6 +63,7 @@ test_sec001_prompt() {
   git -C "$repo" config user.name "SecTest"
   echo "hello" > "${repo}/a.txt"
   git -C "$repo" add a.txt
+  git -C "$repo" config commit.gpgsign false
   git -C "$repo" commit -q -m "init"
 
   # Positive test: normal main branch renders (Git:main)
@@ -406,9 +407,18 @@ test_sec015_caches() {
   local colors_sh="${PROJECT_ROOT}/bash/bashrc.d.symlink/colors.sh"
   local linux_sh="${PROJECT_ROOT}/bash/bashrc.d.symlink/platform/Linux.sh"
 
+  local dc_path="$PATH"
   if ! command -v dircolors >/dev/null 2>&1; then
-    skip "SEC-015: dircolors cache tests" "dircolors not installed"
-  else
+    local mock_dc_bin="${WORK_TMP}/sec015_mock_dc_bin"
+    mkdir -p "$mock_dc_bin"
+    cat <<'EOF' > "${mock_dc_bin}/dircolors"
+#!/bin/sh
+echo "LS_COLORS='di=01;34:ln=01;36:'; export LS_COLORS"
+EOF
+    chmod +x "${mock_dc_bin}/dircolors"
+    dc_path="${mock_dc_bin}:${PATH}"
+  fi
+  if true; then
     local dc_home="${WORK_TMP}/sec015_home"
     local dc_cache_home="${WORK_TMP}/sec015_xdg"
     local dc_dotfiles_dir="${dc_cache_home}/dotfiles"
@@ -427,7 +437,7 @@ test_sec015_caches() {
 
     local sym_out
     sym_out=$(
-      TERM="xterm-256color" HOME="$dc_home" XDG_CACHE_HOME="$dc_cache_home" bash -c '
+      PATH="$dc_path" TERM="xterm-256color" HOME="$dc_home" XDG_CACHE_HOME="$dc_cache_home" bash -c '
         source "$1"
         printf "LS_LEN=%d\n" "${#LS_COLORS}"
       ' _ "$colors_sh" 2>&1
@@ -449,7 +459,7 @@ test_sec015_caches() {
 
     local gw_out
     gw_out=$(
-      TERM="xterm-256color" HOME="$dc_home" XDG_CACHE_HOME="$dc_cache_home" bash -c '
+      PATH="$dc_path" TERM="xterm-256color" HOME="$dc_home" XDG_CACHE_HOME="$dc_cache_home" bash -c '
         source "$1"
         printf "LS_LEN=%d\n" "${#LS_COLORS}"
       ' _ "$colors_sh" 2>&1
@@ -464,7 +474,7 @@ test_sec015_caches() {
     # Positive: pristine XDG_CACHE_HOME creates 0700 dotfiles dir and 0600 dircolors.cache
     local clean_xdg="${WORK_TMP}/sec015_clean_xdg"
     touch "${dc_home}/.dir_colors"
-    TERM="xterm-256color" HOME="$dc_home" XDG_CACHE_HOME="$clean_xdg" bash -c 'source "$1"' _ "$colors_sh"
+    PATH="$dc_path" TERM="xterm-256color" HOME="$dc_home" XDG_CACHE_HOME="$clean_xdg" bash -c 'source "$1"' _ "$colors_sh"
     local dir_mode file_mode
     dir_mode="$(stat -c '%a' "${clean_xdg}/dotfiles" 2>/dev/null || stat -f '%Lp' "${clean_xdg}/dotfiles")"
     file_mode="$(stat -c '%a' "${clean_xdg}/dotfiles/dircolors.cache" 2>/dev/null || stat -f '%Lp' "${clean_xdg}/dotfiles/dircolors.cache")"
@@ -591,19 +601,23 @@ test_sec017_010_020_bootstrap() {
     assert_eq "old-dest" "$(cat "${stamped_backups[0]}")" "SEC-017: distinct timestamped backup preserved original content"
   fi
 
-  # Full sandbox bootstrap run with DOTFILES_SKIP_OS_SETUP=1 and custom DOTFILES_LOG_DIR
+  # Full sandbox bootstrap run against an isolated repo copy with DOTFILES_SKIP_OS_SETUP=1 and custom DOTFILES_LOG_DIR
   local boot_home="${WORK_TMP}/sec017_boot_home"
+  local boot_repo="${WORK_TMP}/sec017_repo"
   local boot_state="${WORK_TMP}/sec017_state"
   local boot_logs="${WORK_TMP}/sec017_logs"
   local external_ssh_target="${WORK_TMP}/sec017_external_dir"
-  mkdir -p "$boot_home" "$external_ssh_target"
+  mkdir -p "$boot_home" "$boot_repo" "$external_ssh_target"
+  (
+    cd "${PROJECT_ROOT}" && tar --exclude='.git' --exclude='./logs' --exclude='./emacs/emacs.d.symlink/elpa' --exclude='./emacs/emacs.d.symlink/auto-saves' -cf - .
+  ) | (cd "${boot_repo}" && tar -xf -)
   chmod 755 "$external_ssh_target"
   # Pre-plant symlinked ~/.ssh to verify setup_ssh unlinks BEFORE setup_directories chmods!
   ln -s "$external_ssh_target" "${boot_home}/.ssh"
 
   local boot_rc=0
   HOME="$boot_home" XDG_STATE_HOME="$boot_state" DOTFILES_LOG_DIR="$boot_logs" DOTFILES_SKIP_OS_SETUP=1 \
-    bash "$boot" >/dev/null 2>&1 || boot_rc=$?
+    bash "${boot_repo}/bootstrap.sh" >/dev/null 2>&1 || boot_rc=$?
   assert_eq 0 "$boot_rc" "SEC-017: bootstrap.sh succeeds with DOTFILES_SKIP_OS_SETUP=1 and DOTFILES_LOG_DIR"
 
   # Verify symlinked ~/.ssh was replaced with a real 0700 directory and external target mode unchanged
@@ -666,6 +680,7 @@ test_sec018_git_clean() {
   git -C "$repo_nodefault" init -q -b custom-work
   git -C "$repo_nodefault" config user.email "sec@example.com"
   git -C "$repo_nodefault" config user.name "SecTest"
+  git -C "$repo_nodefault" config commit.gpgsign false
   echo "a" > "${repo_nodefault}/f.txt"
   git -C "$repo_nodefault" add f.txt
   git -C "$repo_nodefault" commit -q -m "c1"
@@ -690,6 +705,7 @@ test_sec018_git_clean() {
   git -C "$repo_color" init -q -b main
   git -C "$repo_color" config user.email "sec@example.com"
   git -C "$repo_color" config user.name "SecTest"
+  git -C "$repo_color" config commit.gpgsign false
   git -C "$repo_color" config color.branch always
   git -C "$repo_color" config column.ui always
   echo "base" > "${repo_color}/base.txt"
