@@ -1,0 +1,8 @@
+# Repository code owners for governance and security-critical paths
+* @rmedranollamas
+/.github/ @rmedranollamas
+/test/ @rmedranollamas
+/bootstrap.sh @rmedranollamas
+/ssh/ @rmedranollamas
+/os/ @rmedranollamas
+/emacs/ @rmedranollamas

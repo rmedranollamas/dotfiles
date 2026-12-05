@@ -1,0 +1,37 @@
+# Pre-commit hooks for fast local security and syntax verification
+# Install locally with: pre-commit install
+# Run across all files: pre-commit run --all-files
+
+repos:
+  - repo: local
+    hooks:
+      - id: bash-n
+        name: Check Bash syntax (bash -n)
+        entry: bash -n
+        language: system
+        files: (\.sh$|^bash/(bash_profile|bashrc|profile)\.symlink$)
+
+      - id: shellcheck
+        name: ShellCheck (shellcheck -S error)
+        entry: shellcheck -S error
+        language: system
+        files: \.sh$
+        exclude: git-prompt\.bash$
+
+      - id: shellcheck-bash-symlinks
+        name: ShellCheck bash symlinks (shellcheck -S error -s bash)
+        entry: shellcheck -S error -s bash
+        language: system
+        files: ^bash/(bash_profile|bashrc|profile)\.symlink$
+
+      - id: detect-private-key
+        name: Detect private key headers
+        entry: bash -c 'pat="BEGIN [A-Z0-9 ]*PRI""VATE KEY"; if grep -nE "$pat" "$@"; then exit 1; fi' --
+        language: system
+        types: [text]
+
+      - id: check-merge-conflict
+        name: Check for merge conflict markers
+        entry: bash -c 'm1="<<<""<<<<"; m2=">>>"">>>>"; if grep -nE "^(${m1} |${m2} |=======$)" "$@"; then exit 1; fi' --
+        language: system
+        types: [text]
