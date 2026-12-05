@@ -1,42 +1,133 @@
 name: CI
 
+permissions: {}
+
 on:
   push:
     branches: [ main ]
   pull_request:
-    branches: [ main ]
+  schedule:
+    - cron: '0 6 * * 1'
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  test:
-    name: Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+  security-lint:
+    name: Security & Static Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install ShellCheck
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y shellcheck
+
+      - name: ShellCheck tracked shell scripts
+        run: |
+          set -euo pipefail
+          mapfile -t sh_files < <(git ls-files '*.sh' | grep -v 'git-prompt\.bash$' || true)
+          if [[ "${#sh_files[@]}" -gt 0 ]]; then
+            shellcheck -S error "${sh_files[@]}"
+          fi
+          mapfile -t bash_symlinks < <(
+            git ls-files 'bash/*.symlink' | grep -Ev '(dir_colors|inputrc)\.symlink$' || true
+          )
+          if [[ "${#bash_symlinks[@]}" -gt 0 ]]; then
+            shellcheck -S error -s bash "${bash_symlinks[@]}"
+          fi
+
+      - name: Validate Python, Git, and Perl configuration syntax
+        run: |
+          set -euo pipefail
+          tmp_pyc="$(mktemp -d)"
+          trap 'rm -rf "$tmp_pyc"' EXIT
+          PYTHONPYCACHEPREFIX="$tmp_pyc" python3 -m py_compile python/pythonrc.symlink
+          git config --file git/gitconfig.symlink --list >/dev/null
+          perl -c misc/latexmkrc.symlink
+
+      - name: Verify GitHub Actions SHA pinning
+        run: |
+          set -euo pipefail
+          unpinned=$(
+            grep -rnE '^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]+' .github/workflows/ \
+              | grep -Ev 'uses:[[:space:]]+[^[:space:]@]+@[0-9a-f]{40}([[:space:]]|$|#)' || true
+          )
+          if [[ -n "$unpinned" ]]; then
+            echo "ERROR: Unpinned GitHub Action(s) detected:" >&2
+            echo "$unpinned" >&2
+            exit 1
+          fi
+
+      - name: Scan tracked files for private keys and corporate internal domains
+        run: |
+          set -euo pipefail
+          corp_pat="corp\\.goog""le\\.com|\\.pr""odz|@goog""le\\.com"
+          key_pat="BEGIN [A-Z0-9 ]*PRI""VATE KEY"
+          hits=0
+          while IFS= read -r -d '' f; do
+            [[ -f "$f" ]] || continue
+            if grep -nE "$corp_pat" "$f"; then
+              echo "ERROR: Forbidden internal domain pattern in $f" >&2
+              hits=$((hits + 1))
+            fi
+            if grep -nE "$key_pat" "$f"; then
+              echo "ERROR: Private key material pattern in $f" >&2
+              hits=$((hits + 1))
+            fi
+          done < <(git ls-files -z)
+          if [[ "$hits" -gt 0 ]]; then
+            exit 1
+          fi
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -q -y emacs-nox tmux ripgrep fd-find jq colordiff curl
+          sudo apt-get install -q -y emacs-nox tmux ripgrep fd-find fzf jq colordiff curl shellcheck
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install emacs tmux ripgrep fd jq
+          brew install emacs tmux ripgrep fd jq shellcheck
 
-      - name: Run Dotfiles Test Harness (Tiers 1-4)
-        run: ./test/test_dotfiles.sh
+      - name: Run Full Dotfiles Test & Security Harness
+        env:
+          CI: "true"
+        run: ./test/test_dotfiles.sh --all
 
-      - name: Run Adversarial Stress Suite (Tier 5)
-        run: ./test/tier5_adversarial.sh
+      - name: Verify zero working tree mutation
+        run: |
+          status="$(git status --porcelain)"
+          if [[ -n "$status" ]]; then
+            echo "ERROR: Test suite left uncommitted or untracked changes in working tree:" >&2
+            echo "$status" >&2
+            exit 1
+          fi

@@ -70,7 +70,7 @@ pass() {
   local test_name="$1"
   TIER_PASSED=$((TIER_PASSED + 1))
   TOTAL_PASSED=$((TOTAL_PASSED + 1))
-  printf "  [ ${GREEN}PASS${NC} ] %s\n" "$test_name"
+  printf "  [ %bPASS%b ] %s\n" "${GREEN}" "${NC}" "$test_name"
 }
 
 fail() {
@@ -78,7 +78,7 @@ fail() {
   local reason="${2:-assertion failed}"
   TIER_FAILED=$((TIER_FAILED + 1))
   TOTAL_FAILED=$((TOTAL_FAILED + 1))
-  printf "  [ ${RED}FAIL${NC} ] %s: %s\n" "$test_name" "$reason"
+  printf "  [ %bFAIL%b ] %s: %s\n" "${RED}" "${NC}" "$test_name" "$reason"
 }
 
 skip() {
@@ -86,11 +86,11 @@ skip() {
   local reason="${2:-skipped}"
   TIER_SKIPPED=$((TIER_SKIPPED + 1))
   TOTAL_SKIPPED=$((TOTAL_SKIPPED + 1))
-  printf "  [ ${YELLOW}SKIP${NC} ] %s: %s\n" "$test_name" "$reason"
+  printf "  [ %bSKIP%b ] %s: %s\n" "${YELLOW}" "${NC}" "$test_name" "$reason"
 }
 
 info() {
-  printf "${BOLD}${BLUE}==> %s${NC}\n" "$1"
+  printf "%b==> %s%b\n" "${BOLD}${BLUE}" "$1" "${NC}"
 }
 
 tier_header() {
@@ -105,14 +105,46 @@ tier_summary() {
   local tier_name="$1"
   local sla_ms="$2"
   local duration_ms="$3"
-  
+
   local sla_status="${GREEN}MET${NC}"
   if [[ "$duration_ms" -gt "$sla_ms" ]]; then
     sla_status="${YELLOW}EXCEEDED (${duration_ms}ms > ${sla_ms}ms)${NC}"
   fi
 
-  printf "  ${DIM}%s Summary: %d passed, %d failed, %d skipped (%d ms, SLA: %s)${NC}\n" \
-    "$tier_name" "$TIER_PASSED" "$TIER_FAILED" "$TIER_SKIPPED" "$duration_ms" "$sla_status"
+  printf "  %b%s Summary: %d passed, %d failed, %d skipped (%d ms, SLA: %b)%b\n" \
+    "${DIM}" "$tier_name" "$TIER_PASSED" "$TIER_FAILED" "$TIER_SKIPPED" "$duration_ms" "$sla_status" "${NC}"
+}
+
+# Fail-closed enforcement for skipped tests in CI or strict mode
+enforce_no_skips_in_ci() {
+  if [[ "${CI:-}" == "true" || "${STRICT_TESTS:-0}" == "1" ]] && [[ "${TIER_SKIPPED:-0}" -gt 0 ]]; then
+    fail "Strict mode: skipped tests are forbidden (CI=${CI:-unset}, STRICT_TESTS=${STRICT_TESTS:-0})" \
+      "${TIER_SKIPPED} test(s) were skipped"
+  fi
+}
+
+# Portable fail-closed file permission inspector (returns non-zero if stat fails)
+get_file_mode() {
+  local follow=0
+  if [[ "${1:-}" == "-L" ]]; then
+    follow=1
+    shift
+  fi
+  local target="${1:-}"
+  if [[ -z "$target" ]]; then
+    return 1
+  fi
+  local mode=""
+  if [[ "$follow" -eq 1 ]]; then
+    mode=$(stat -L -c "%a" "$target" 2>/dev/null || stat -L -f "%Lp" "$target" 2>/dev/null || true)
+  else
+    mode=$(stat -c "%a" "$target" 2>/dev/null || stat -f "%Lp" "$target" 2>/dev/null || true)
+  fi
+  if [[ "$mode" =~ ^[0-7]{3,4}$ ]]; then
+    printf '%s\n' "$mode"
+    return 0
+  fi
+  return 1
 }
 
 # Assertion primitives
@@ -228,9 +260,35 @@ create_test_sandbox() {
   export SANDBOX_HOME
 }
 
+# Copy repository into sandbox so tests never mutate $PROJECT_ROOT or host OS
+create_sandbox_repo() {
+  if [[ -z "${SANDBOX_HOME:-}" || ! -d "${SANDBOX_HOME}" ]]; then
+    create_test_sandbox
+  fi
+
+  SANDBOX_REPO="${SANDBOX_HOME}/repo"
+  export SANDBOX_REPO
+
+  mkdir -p "${SANDBOX_REPO}" "${SANDBOX_HOME}/mock_bin" "${SANDBOX_HOME}/logs"
+
+  COPYFILE_DISABLE=1 tar -C "${PROJECT_ROOT}" \
+    --exclude='.git' \
+    --exclude='logs' \
+    --exclude='elpa' \
+    --exclude='auto-saves' \
+    -cf - . | tar -C "${SANDBOX_REPO}" -xf -
+
+  # Stub sudo and macOS defaults so OS installers never touch the host
+  printf '#!/bin/sh\nexit 0\n' > "${SANDBOX_HOME}/mock_bin/sudo"
+  chmod +x "${SANDBOX_HOME}/mock_bin/sudo"
+  printf '#!/bin/sh\nexit 0\n' > "${SANDBOX_HOME}/mock_bin/defaults"
+  chmod +x "${SANDBOX_HOME}/mock_bin/defaults"
+}
+
 cleanup_test_sandbox() {
   if [[ -n "${SANDBOX_HOME:-}" && -d "$SANDBOX_HOME" && "$SANDBOX_HOME" == *"/dotfiles_sandbox_"* ]]; then
     rm -rf "$SANDBOX_HOME"
     unset SANDBOX_HOME
+    unset SANDBOX_REPO
   fi
 }

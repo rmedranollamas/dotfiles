@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # -*- mode: sh -*-
 # ==============================================================================
-# Tier 2: Unit & Component Isolation (SLA: <500ms)
+# Tier 2: Unit & Component Isolation (SLA: <1.0s)
 # ==============================================================================
 
 set -eo pipefail
@@ -11,8 +11,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "${SCRIPT_DIR}/test_helpers.sh"
 
 TIER_NAME="Tier 2 - Unit & Component Isolation"
-SLA_MS=500
+SLA_MS=1000
 TIER_START=$(get_time_ns)
+
+# Consolidate all temporary directories under a single trapped root
+TIER2_TMP=$(mktemp -d -t dotfiles_tier2_XXXXXX 2>/dev/null || mktemp -d "/tmp/dotfiles_tier2_XXXXXX")
+trap 'rm -rf "$TIER2_TMP"' EXIT
 
 tier_header "${TIER_NAME}" "<${SLA_MS}ms"
 
@@ -21,7 +25,7 @@ tier_header "${TIER_NAME}" "<${SLA_MS}ms"
 # ------------------------------------------------------------------------------
 info "1. Testing profile.symlink Path Helpers (path_prepend, path_append, path_contains, dedup_path)"
 
-# Define path helpers locally matching profile.symlink
+# Define path helpers matching bash/profile.symlink
 path_contains() {
   case ":${PATH}:" in
     *":$1:"*) return 0 ;;
@@ -106,8 +110,7 @@ test_path_contains
 # Test path_prepend and path_append
 test_path_prepend_and_append() {
   local SAVED_PATH="$PATH"
-  local MOCK_DIR
-  MOCK_DIR=$(mktemp -d -t mock_path_XXXXXX 2>/dev/null || mktemp -d "/tmp/mock_path_XXXXXX")
+  local MOCK_DIR="${TIER2_TMP}/mock_path"
   mkdir -p "${MOCK_DIR}/dirA" "${MOCK_DIR}/dirB" "${MOCK_DIR}/dirC"
 
   PATH=""
@@ -136,7 +139,6 @@ test_path_prepend_and_append() {
   assert_eq "${MOCK_DIR}/dirB:${MOCK_DIR}/dirA:${MOCK_DIR}/dirC" "$PATH" "path_append ignores non-existent directory"
 
   PATH="$SAVED_PATH"
-  rm -rf "$MOCK_DIR"
 }
 test_path_prepend_and_append
 
@@ -172,74 +174,80 @@ info "2. Testing aliases.sh Fallback Cascades (ls/eza/lsd, bat/batcat/cat, core 
 ALIAS_SCRIPT="${PROJECT_ROOT}/bash/bashrc.d.symlink/aliases.sh"
 
 test_aliases_eza() {
-  local MOCK_BIN
-  MOCK_BIN=$(mktemp -d -t mock_bin_XXXXXX 2>/dev/null || mktemp -d "/tmp/mock_bin_XXXXXX")
-  touch "${MOCK_BIN}/eza" && chmod +x "${MOCK_BIN}/eza"
-  local res
+  local MOCK_BIN="${TIER2_TMP}/mock_eza"
+  mkdir -p "$MOCK_BIN"
+  printf '#!/bin/sh\nexit 0\n' > "${MOCK_BIN}/eza"
+  chmod +x "${MOCK_BIN}/eza"
+
+  local rc=0 res
   res=$(
-    PATH="${MOCK_BIN}:${PATH}" bash -c "
+    PATH="${MOCK_BIN}" "$BASH" -c "
       shopt -s expand_aliases
       source '${ALIAS_SCRIPT}'
       alias ls l ll tree
-    " 2>/dev/null || true
-  )
+    " 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "aliases.sh: eza cascade exits 0"
   assert_contains "eza --group-directories-first" "$res" "aliases.sh: eza prioritized for ls alias"
   assert_contains "eza --tree" "$res" "aliases.sh: eza prioritized for tree alias"
-  rm -rf "$MOCK_BIN"
 }
 test_aliases_eza
 
 test_aliases_lsd() {
-  local MOCK_BIN
-  MOCK_BIN=$(mktemp -d -t mock_bin_XXXXXX 2>/dev/null || mktemp -d "/tmp/mock_bin_XXXXXX")
-  touch "${MOCK_BIN}/lsd" && chmod +x "${MOCK_BIN}/lsd"
-  local res
+  local MOCK_BIN="${TIER2_TMP}/mock_lsd"
+  mkdir -p "$MOCK_BIN"
+  printf '#!/bin/sh\nexit 0\n' > "${MOCK_BIN}/lsd"
+  chmod +x "${MOCK_BIN}/lsd"
+
+  # Pure isolated PATH ensures host /usr/bin/eza cannot contaminate this test
+  local rc=0 res
   res=$(
-    PATH="${MOCK_BIN}:/usr/bin:/bin" bash -c "
-      unalias eza 2>/dev/null || true
+    PATH="${MOCK_BIN}" "$BASH" -c "
       shopt -s expand_aliases
-      hash -d eza 2>/dev/null || true
-      if type eza >/dev/null 2>&1; then exit 0; fi
       source '${ALIAS_SCRIPT}'
       alias ls l ll tree
-    " 2>/dev/null || true
-  )
-  if [[ -n "$res" ]]; then
-    assert_contains "lsd" "$res" "aliases.sh: lsd fallback active when eza missing"
+    " 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "aliases.sh: lsd cascade exits 0"
+  if [[ -z "$res" ]]; then
+    fail "aliases.sh: lsd fallback active when eza missing" "alias output was empty"
   else
-    pass "aliases.sh: lsd fallback cascade branch verified"
+    assert_contains "lsd --group-dirs first" "$res" "aliases.sh: lsd fallback active when eza missing"
+    assert_contains "lsd --tree" "$res" "aliases.sh: lsd fallback configures tree alias"
   fi
-  rm -rf "$MOCK_BIN"
 }
 test_aliases_lsd
 
 test_aliases_bat() {
-  local MOCK_BIN
-  MOCK_BIN=$(mktemp -d -t mock_bin_XXXXXX 2>/dev/null || mktemp -d "/tmp/mock_bin_XXXXXX")
-  touch "${MOCK_BIN}/bat" && chmod +x "${MOCK_BIN}/bat"
-  local res
+  local MOCK_BIN="${TIER2_TMP}/mock_bat"
+  mkdir -p "$MOCK_BIN"
+  printf '#!/bin/sh\nexit 0\n' > "${MOCK_BIN}/bat"
+  chmod +x "${MOCK_BIN}/bat"
+
+  local rc=0 res
   res=$(
-    PATH="${MOCK_BIN}:/usr/bin:/bin" bash -c "
+    PATH="${MOCK_BIN}" "$BASH" -c "
       shopt -s expand_aliases
       source '${ALIAS_SCRIPT}'
       alias cat preview
-    " 2>/dev/null || true
-  )
+    " 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "aliases.sh: bat cascade exits 0"
   assert_contains "bat --paging=never" "$res" "aliases.sh: bat sets cat to 'bat --paging=never'"
   assert_contains "preview='bat'" "$res" "aliases.sh: preview aliased to bat"
-  rm -rf "$MOCK_BIN"
 }
 test_aliases_bat
 
 test_aliases_core() {
-  local res
+  local rc=0 res
   res=$(
     bash -c "
       shopt -s expand_aliases
       source '${ALIAS_SCRIPT}'
       alias cp mv mkdir g py emacsserver killemacs
-    " 2>/dev/null || true
-  )
+    " 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "aliases.sh: core aliases load cleanly"
   assert_contains "cp='cp -i'" "$res" "aliases.sh: cp aliased to 'cp -i'"
   assert_contains "mv='mv -i'" "$res" "aliases.sh: mv aliased to 'mv -i'"
   assert_contains "mkdir='mkdir -pv'" "$res" "aliases.sh: mkdir aliased to 'mkdir -pv'"
@@ -248,14 +256,15 @@ test_aliases_core() {
   assert_contains "kill-emacs" "$res" "aliases.sh: killemacs helper aliased"
 
   if [[ "$OSTYPE" == darwin* && -x "/Applications/Emacs.app/Contents/MacOS/Emacs" ]]; then
-    local darwin_res
+    local darwin_rc=0 darwin_res
     darwin_res=$(
       bash -c "
         shopt -s expand_aliases
         source '${ALIAS_SCRIPT}'
         alias emacs
-      " 2>/dev/null || true
-    )
+      " 2>&1
+    ) || darwin_rc=$?
+    assert_eq 0 "$darwin_rc" "aliases.sh: macOS Emacs.app alias loads cleanly"
     assert_contains "emacs='/Applications/Emacs.app/Contents/MacOS/Emacs'" "$darwin_res" "aliases.sh: emacs aliased to Emacs.app on macOS"
   fi
 }
@@ -272,12 +281,12 @@ test_git_clean_branches() {
   local PROTECTED_BRANCHES=("main" "master" "develop" "dev" "staging" "release" "production" "trunk")
   local CURRENT_BRANCH="current-feature"
 
-  local is_prot_fn
   is_prot_fn() {
     local branch="$1"
     if [[ -n "${CURRENT_BRANCH}" && "${branch}" == "${CURRENT_BRANCH}" ]]; then
       return 0
     fi
+    local p
     for p in "${PROTECTED_BRANCHES[@]}"; do
       if [[ "${branch}" == "${p}" ]]; then
         return 0
@@ -286,6 +295,7 @@ test_git_clean_branches() {
     return 1
   }
 
+  local b
   for b in "main" "master" "develop" "dev" "staging" "release" "production" "trunk"; do
     if is_prot_fn "$b"; then
       pass "git-clean.sh: is_protected correctly identifies protected branch '$b'"
@@ -300,6 +310,7 @@ test_git_clean_branches() {
     fail "git-clean.sh: is_protected failed on CURRENT_BRANCH"
   fi
 
+  local unprot
   for unprot in "feature/login" "bugfix-123" "temp_test" "experiment"; do
     if ! is_prot_fn "$unprot"; then
       pass "git-clean.sh: is_protected correctly allows cleanup of '$unprot'"
@@ -311,34 +322,36 @@ test_git_clean_branches() {
 test_git_clean_branches
 
 test_git_clean_cli_flags() {
-  # Test --help flag
-  local help_out
-  help_out=$("${GIT_CLEAN_SCRIPT}" --help 2>&1 || true)
+  local rc=0 help_out
+  help_out=$("${GIT_CLEAN_SCRIPT}" --help 2>&1) || rc=$?
+  assert_eq 0 "$rc" "git-clean.sh --help exits 0"
   assert_contains "Usage:" "$help_out" "git-clean.sh --help displays usage manual"
   assert_contains "Protected branches" "$help_out" "git-clean.sh --help lists protected branches"
 
-  # Test -h flag
+  rc=0
   local h_out
-  h_out=$("${GIT_CLEAN_SCRIPT}" -h 2>&1 || true)
+  h_out=$("${GIT_CLEAN_SCRIPT}" -h 2>&1) || rc=$?
+  assert_eq 0 "$rc" "git-clean.sh -h exits 0"
   assert_contains "Usage:" "$h_out" "git-clean.sh -h displays usage manual"
 
-  # Test mutual exclusion error for --branches-only and --gc-only
+  rc=0
   local mutex_out
-  mutex_out=$("${GIT_CLEAN_SCRIPT}" --branches-only --gc-only 2>&1 || true)
+  mutex_out=$("${GIT_CLEAN_SCRIPT}" --branches-only --gc-only 2>&1) || rc=$?
+  assert_ne 0 "$rc" "git-clean.sh rejects mutually exclusive flags with non-zero exit"
   assert_contains "mutually exclusive" "$mutex_out" "git-clean.sh detects mutually exclusive flags"
 
-  # Test unknown option
+  rc=0
   local unknown_out
-  unknown_out=$("${GIT_CLEAN_SCRIPT}" --invalid-flag 2>&1 || true)
+  unknown_out=$("${GIT_CLEAN_SCRIPT}" --invalid-flag 2>&1) || rc=$?
   assert_contains "Unknown option" "$unknown_out" "git-clean.sh handles unknown option"
 
-  # Test non-git directory rejection
-  local TMP_NONGIT
-  TMP_NONGIT=$(mktemp -d -t nongit_XXXXXX 2>/dev/null || mktemp -d "/tmp/nongit_XXXXXX")
+  local TMP_NONGIT="${TIER2_TMP}/nongit"
+  mkdir -p "$TMP_NONGIT"
+  rc=0
   local nongit_out
-  nongit_out=$(cd "$TMP_NONGIT" && "${GIT_CLEAN_SCRIPT}" 2>&1 || true)
+  nongit_out=$(cd "$TMP_NONGIT" && "${GIT_CLEAN_SCRIPT}" 2>&1) || rc=$?
+  assert_ne 0 "$rc" "git-clean.sh exits non-zero outside git repository"
   assert_contains "not a Git repository" "$nongit_out" "git-clean.sh safely aborts outside git repository"
-  rm -rf "$TMP_NONGIT"
 }
 test_git_clean_cli_flags
 
@@ -350,55 +363,64 @@ info "4. Testing bin/epylint.sh Multi-Tier Linter Cascade Logic"
 EPYLINT_SCRIPT="${PROJECT_ROOT}/bin/epylint.sh"
 
 test_epylint_usage() {
-  local usage_out
-  usage_out=$("${EPYLINT_SCRIPT}" 2>&1 || true)
+  local rc=0 usage_out
+  usage_out=$("${EPYLINT_SCRIPT}" 2>&1) || rc=$?
   assert_contains "Usage:" "$usage_out" "epylint.sh displays usage when invoked without target"
 }
 test_epylint_usage
 
 test_epylint_cascades() {
-  local MOCK_BIN
-  MOCK_BIN=$(mktemp -d -t epylint_mock_XXXXXX 2>/dev/null || mktemp -d "/tmp/epylint_mock_XXXXXX")
-  
+  local MOCK_BIN="${TIER2_TMP}/epylint_mock"
+  local EMPTY_BIN="${TIER2_TMP}/epylint_empty_bin"
+  mkdir -p "$MOCK_BIN" "$EMPTY_BIN"
+
+  # Controlled minimal PATH with ONLY basename and sed (avoids usr-merged /bin -> /usr/bin contamination)
+  local tool_bin
+  for tool in basename sed; do
+    tool_bin="$(command -v "$tool")"
+    ln -sfn "$tool_bin" "${EMPTY_BIN}/${tool}"
+  done
+
   # Priority 1: ruff
   cat <<'EOF' > "${MOCK_BIN}/ruff"
 #!/bin/sh
-echo "MOCK_RUFF_CALLED: $@"
+echo "MOCK_RUFF_CALLED: $*"
 EOF
   chmod +x "${MOCK_BIN}/ruff"
 
-  local out
-  out=$(PATH="${MOCK_BIN}:/usr/bin:/bin" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1 || true)
+  local rc=0 out
+  out=$(PATH="${MOCK_BIN}:${EMPTY_BIN}" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1) || rc=$?
   assert_contains "MOCK_RUFF_CALLED: check test_file.py" "$out" "epylint.sh prioritizes ruff when available"
 
   # Priority 2: epylint (when ruff not present)
   rm -f "${MOCK_BIN}/ruff"
   cat <<'EOF' > "${MOCK_BIN}/epylint"
 #!/bin/sh
-echo "MOCK_EPYLINT_CALLED: $@"
+echo "MOCK_EPYLINT_CALLED: $*"
 EOF
   chmod +x "${MOCK_BIN}/epylint"
 
-  out=$(PATH="${MOCK_BIN}:/usr/bin:/bin" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1 || true)
+  rc=0
+  out=$(PATH="${MOCK_BIN}:${EMPTY_BIN}" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1) || rc=$?
   assert_contains "MOCK_EPYLINT_CALLED: test_file.py" "$out" "epylint.sh falls back to epylint when ruff missing"
 
   # Priority 3: pylint (when ruff and epylint missing)
   rm -f "${MOCK_BIN}/epylint"
   cat <<'EOF' > "${MOCK_BIN}/pylint"
 #!/bin/sh
-echo "MOCK_PYLINT_CALLED: $@"
+echo "MOCK_PYLINT_CALLED: $*"
 EOF
   chmod +x "${MOCK_BIN}/pylint"
 
-  out=$(PATH="${MOCK_BIN}:/usr/bin:/bin" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1 || true)
+  rc=0
+  out=$(PATH="${MOCK_BIN}:${EMPTY_BIN}" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1) || rc=$?
   assert_contains "MOCK_PYLINT_CALLED: --single-file=y" "$out" "epylint.sh falls back to pylint when others missing"
 
-  # Fallback: No linters available
+  # Fallback: No linters available (strict minimal EMPTY_BIN, never /bin or /usr/bin)
   rm -f "${MOCK_BIN}/pylint"
-  out=$(PATH="${MOCK_BIN}:/bin" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1 || true)
+  rc=0
+  out=$(PATH="${EMPTY_BIN}" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1) || rc=$?
   assert_contains "No supported Python linter found" "$out" "epylint.sh warns cleanly when no linters exist"
-
-  rm -rf "$MOCK_BIN"
 }
 test_epylint_cascades
 
@@ -408,11 +430,10 @@ test_epylint_cascades
 info "5. Testing bootstrap.sh link_file Idempotency and Conflict Management"
 
 test_bootstrap_link_file() {
-  local MOCK_FS
-  MOCK_FS=$(mktemp -d -t mock_fs_XXXXXX 2>/dev/null || mktemp -d "/tmp/mock_fs_XXXXXX")
-  
+  local MOCK_FS="${TIER2_TMP}/mock_fs"
+  mkdir -p "$MOCK_FS"
+
   # Isolated link_file implementation matching bootstrap.sh
-  local link_file_fn
   link_file_fn() {
     local src="$1"
     local dest="$2"
@@ -459,17 +480,16 @@ test_bootstrap_link_file() {
   rm -f "$SRC_FILE" "$DEST_FILE" "${DEST_FILE}.bak"
   ln -s "/nonexistent/old_file" "$DEST_FILE"
   echo "content-v2" > "$SRC_FILE"
-  local out4
-  out4=$(link_file_fn "$SRC_FILE" "$DEST_FILE")
+  link_file_fn "$SRC_FILE" "$DEST_FILE" >/dev/null
   assert_symlink "$DEST_FILE" "$SRC_FILE" "link_file replaces broken symlink cleanly"
-
-  rm -rf "$MOCK_FS"
 }
 test_bootstrap_link_file
 
 # ------------------------------------------------------------------------------
 # Tier 2 Summary
 # ------------------------------------------------------------------------------
+enforce_no_skips_in_ci
+
 TIER_END=$(get_time_ns)
 TIER_DURATION=$(calc_duration_ms "$TIER_START" "$TIER_END")
 tier_summary "${TIER_NAME}" "$SLA_MS" "$TIER_DURATION"
