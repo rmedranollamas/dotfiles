@@ -1,7 +1,10 @@
 [user]
 	name = Ramón Medrano Llamas
 	email = m3drano@gmail.com
-	signingkey = 6569E6E0
+[commit]
+	gpgsign = true
+[tag]
+	gpgsign = true
 [core]
 	editor = emacsclient -nw
 	whitespace = trailing-space,space-before-tab
@@ -22,12 +25,25 @@
 	colorMoved = zebra
 [push]
 	default = upstream
-	signed = true
+	gpgSign = if-asked
 	atomic = true
 	autoSetupRemote = true
+[transfer]
+	fsckObjects = true
 [fetch]
 	prune = true
-	pruneTags = true
+	pruneTags = false
+	fsckObjects = true
+[receive]
+	fsckObjects = true
+[safe]
+	bareRepository = explicit
+[protocol "git"]
+	allow = never
+[protocol "http"]
+	allow = user
+[protocol "ext"]
+	allow = never
 [rebase]
 	autoSquash = true
 [rerere]
@@ -46,8 +62,6 @@
 	last = log -1 HEAD
 	visual = !gitk
 	ls-ignored = ls-files --exclude-standard --ignored --others
-[credential]
-	helper = osxkeychain
 [advice]
 	statusHints = false
 [branch]
@@ -71,3 +85,19 @@
 [difftool]
 	prompt = false
 	trustExitCode = true
+# Machine-specific identity, signing, and credential helper configuration:
+# Configure a full 40-char OpenPGP fingerprint (suffixed with !) or SSH
+# signing key, plus an OS-specific credential helper (e.g., macOS osxkeychain
+# or Linux libsecret), in untracked ~/.gitconfig.local:
+#   [user]
+#       signingkey = <40-char-openpgp-fingerprint>!
+#   # Or SSH signing:
+#   # [gpg]
+#   #     format = ssh
+#   # [user]
+#   #     signingkey = ~/.ssh/github.pub
+#   # On macOS only:
+#   # [credential]
+#   #     helper = osxkeychain
+[include]
+	path = ~/.gitconfig.local

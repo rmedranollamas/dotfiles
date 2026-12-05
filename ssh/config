@@ -1,28 +1,31 @@
 # SSH Client Configuration
 # Managed by dotfiles - static configuration with host mappings and hardened defaults
 
+# Local, untracked personal/internal host overrides (first-match-wins)
+Include ~/.ssh/config.local
+
+# Example ~/.ssh/config.local template (keep personal hosts outside this repo):
+# Host *.example.internal
+#     User your-user
+#     IdentityFile ~/.ssh/your_key
+#     StrictHostKeyChecking ask
+#     VerifyHostKeyDNS no
+
 # Host-specific configurations
 Host github.com gist.github.com
     IdentityFile ~/.ssh/github
-    ControlPersist 3600
-
-Host *.m3drano.ch
-    StrictHostKeyChecking ask
-    VerifyHostKeyDNS yes
-
-Host gce1.compute.m3drano.ch *.gce.compute.m3drano.ch *-gce.compute.m3drano.ch
-    IdentityFile ~/.ssh/google_compute_engine
-    User m3drano
-    UserKnownHostsFile ~/.ssh/google_compute_known_hosts
+    ControlMaster auto
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist 300
 
 # Hardened Global Defaults
 Host *
     KbdInteractiveAuthentication no
     CheckHostIP no
-    Compression yes
-    ControlMaster auto
-    ControlPath ~/.ssh/.%h.%p.%r
-    ControlPersist 600
+    Compression no
+    ControlMaster no
+    ControlPath ~/.ssh/cm-%C
+    ControlPersist no
     ForwardAgent no
     ForwardX11 no
     ForwardX11Trusted no
@@ -30,6 +33,7 @@ Host *
     GSSAPIDelegateCredentials no
     HashKnownHosts yes
     IdentitiesOnly yes
+    MACs -*sha1*,umac-64*
     PasswordAuthentication no
     PreferredAuthentications publickey
     PubkeyAuthentication yes
@@ -37,4 +41,5 @@ Host *
     ServerAliveInterval 25
     StrictHostKeyChecking ask
     TCPKeepAlive yes
-    VerifyHostKeyDNS ask
+    UpdateHostKeys yes
+    VerifyHostKeyDNS no
