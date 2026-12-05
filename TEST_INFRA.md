@@ -1,129 +1,143 @@
 # Dotfiles Test Infrastructure Specification
 
-This document details the architecture, design principles, test tiers, assertion library, sandbox isolation mechanics, and execution instructions for the 4-tier End-to-End (E2E) automated testing harness.
+This document details the architecture, design principles, test tiers, security regression suites, sandbox isolation mechanics, and execution instructions for the automated dotfiles testing harness.
 
 ______________________________________________________________________
 
 ## 1. Architectural Overview & Design Principles
 
-The testing framework employs a 4-tier pyramid designed for sub-second developer feedback, deterministic isolated sandbox runs, and performance regression prevention across multi-platform environments (Linux and macOS).
+The testing framework employs a 5-tier pyramid paired with auto-discovered security regression suites (`test/security_*.sh`), designed for deterministic isolated sandbox execution, fail-closed CI enforcement, and performance regression prevention across Linux (`ubuntu-24.04`) and macOS (`macos-15`).
 
-```
-                      +-----------------------------+
-                      |   Tier 4: Benchmarking      |  < 2.0s SLA
-                      +-----------------------------+
-                   +-----------------------------------+
-                   |    Tier 3: Integration & E2E      |  < 1.5s SLA
-                   +-----------------------------------+
-                +-----------------------------------------+
-                |    Tier 2: Unit & Component Isolation   |  < 500ms SLA
-                +-----------------------------------------+
-             +-----------------------------------------------+
-             |      Tier 1: Static & Syntax Validation       |  < 200ms SLA
-             +-----------------------------------------------+
+```text
+                    +----------------------------------+
+                    | Security Suites (security_*.sh)  |  < 15.0s SLA
+                    +----------------------------------+
+                 +----------------------------------------+
+                 |     Tier 5: Adversarial Stress         |  < 15.0s SLA
+                 +----------------------------------------+
+              +----------------------------------------------+
+              |        Tier 4: Performance & Benchmarks      |  < 8.0s SLA
+              +----------------------------------------------+
+           +----------------------------------------------------+
+           |           Tier 3: Integration & Sandbox E2E        |  < 3.0s SLA
+           +----------------------------------------------------+
+        +----------------------------------------------------------+
+        |           Tier 2: Unit & Component Isolation             |  < 1.0s SLA
+        +----------------------------------------------------------+
+     +----------------------------------------------------------------+
+     |             Tier 1: Static & Syntax Validation                 |  < 10.0s SLA
+     +----------------------------------------------------------------+
 ```
 
 ### Core Design Principles
 
-1. **Deterministic Isolation**: Integration and performance tests execute within a dedicated temporary `$HOME` sandbox directory (`mktemp -d`), leaving the developer's workstation state untouched.
-1. **Zero Facade Assertions**: Every test validates real functional logic and return values rather than mock signatures.
-1. **Progressive Testability**: Tests adapt seamlessly to baseline configurations and progressive milestone enhancements (e.g., handling optional `custom.el` in Emacs, graceful offline fallback).
-1. **Explicit SLAs**: Each tier enforces strict millisecond latency budgets to prevent developer workflow degradation.
+1. **True Sandbox Isolation**: Integration, benchmark, and adversarial suites copy the repository into `${SANDBOX_HOME}/repo` (excluding `.git`, `logs`, `elpa`, and `auto-saves`) with stubbed `sudo`/`defaults` binaries, guaranteeing zero mutations to the live repository (`$PROJECT_ROOT`) or host system.
+1. **Fail-Closed Verification**: Commands capture real exit codes under `set -eo pipefail` (no `$(... || true); $?` masking), permission checks fail if `stat` cannot inspect a file, unknown CLI flags exit `1`, and `CI=true` / `STRICT_TESTS=1` fails any tier with skipped tests.
+1. **Isolated Component Testing**: Unit tests use trapped temporary directories (`TIER2_TMP`) and controlled minimal `PATH` directories so host-installed binaries in `/usr/bin` cannot mask fallback cascades.
+1. **Realistic Latency Budgets**: Each tier and benchmark enforces explicit millisecond budgets tuned for cross-platform CI runners (`ubuntu-24.04` and `macos-15`).
 
 ______________________________________________________________________
 
-## 2. Test Tier Specifications
+## 2. Test Tier & Security Suite Specifications
 
 ### Tier 1: Static & Syntax Validation (`test/tier1_static.sh`)
 
-- **SLA Budget**: \<200 ms
+- **SLA Budget**: \<10.0 s
 - **Scope**:
-  - **Shell Syntax**: Exhaustive `bash -n` syntax validation across all repository shell scripts (`*.sh`, `*.symlink`, `*.bash`).
-  - **Emacs Lisp Validation**: Batch S-expression syntax parsing (`emacs -Q --batch`) across all tracked `.el` files in `emacs/` (`load.d/*.el`, `config/*.el`, `emacs.symlink`, `early-init.el`), gracefully handling optional non-tracked files such as `custom.el`.
-  - **SSH Client Routing**: Syntax parsing via `ssh -F ssh/config -G <host>` across multiple host patterns (`localhost`, `github.com`, `*.m3drano.ch`, `*.gce.compute.m3drano.ch`).
-  - **Symlink Source Declarations**: Verification of all 16 canonical `*.symlink` files and directory structure integrity (e.g., `screen/` migration to `tmux/`).
-  - **Executable Permissions**: Verification of `+x` permissions on all executable binaries and installation scripts (`bootstrap.sh`, `bin/*.sh`, `ssh/install.sh`, `os/*/*.sh`, `test/*.sh`).
-  - **Security & Sanitization Lint**: Format-string security auditing (`printf` template verification) and `.gitignore` coverage for sensitive files (`custom.el`, `secrets.sh`).
+  - **Shell Syntax**: `bash -n` validation across all tracked shell scripts (`*.sh`, `git-prompt.bash`, `bash/*.symlink`).
+  - **ShellCheck**: `shellcheck -S error` on all `*.sh` scripts (excluding vendored `git-prompt.bash`) and `shellcheck -S error -s bash` on `bash/*.symlink` shell files.
+  - **Emacs Lisp Validation**: Batch S-expression syntax parsing (`emacs -Q --batch`) across all tracked `.el` files and `emacs.symlink`, failing if `parsed_count == 0` or Emacs exits non-zero.
+  - **SSH Client Routing & Directives**: `ssh -F ssh/config -G <host>` across `localhost`, `github.com`, `server.m3drano.ch`, and `test-node.gce.compute.m3drano.ch`, asserting `forwardagent no`, `forwardx11 no`, `identitiesonly yes`, `passwordauthentication no`, `stricthostkeychecking ask|yes`, and `hashknownhosts yes`, plus fail-closed `0600|0640|0644` repository mode checks.
+  - **Language & Config Checks**: `python3 -m py_compile` (with isolated `PYTHONPYCACHEPREFIX`) on `python/pythonrc.symlink`, `git config --file git/gitconfig.symlink --list`, and `perl -c misc/latexmkrc.symlink`.
+  - **Symlink Source Declarations & Permissions**: Verification of all 16 canonical `*.symlink` sources, `tmux/` migration, `+x` executable bits across scripts (including `tier5_adversarial.sh` and `security_*.sh`), fail-closed `printf` format-string safety linting, and `.gitignore` coverage for `custom.el` and `secrets.sh`.
 
 ### Tier 2: Unit & Component Isolation (`test/tier2_unit.sh`)
 
-- **SLA Budget**: \<500 ms
+- **SLA Budget**: \<1.0 s
 - **Scope**:
-  - **Path Manipulation Helpers (`profile.symlink`)**:
-    - `path_contains`: Head match, middle match, tail match, substring rejection, empty PATH handling.
-    - `path_prepend`: Prepending to empty PATH, prepending existing item (deduplication check), ignoring non-existent directories.
-    - `path_append`: Appending to empty PATH, appending existing item, ignoring non-existent directories.
-    - `dedup_path`: Deduplication while strictly preserving first-seen ordering, cleaning consecutive colons (`::`), handling single-entry and empty paths.
-  - **Alias Cascades (`bash/bashrc.d.symlink/aliases.sh`)**:
-    - `ls` / `tree` tool prioritization (`eza` -> `lsd` -> `ls -Fh --color=auto` / `ls -GFh`).
-    - `cat` / `preview` tool prioritization (`bat` -> `batcat` -> system fallback).
-    - Core interactive safety aliases (`cp -i`, `mv -i`, `mkdir -pv`, `g='git '`, `py='python3'`).
-  - **Git Maintenance (`bin/git-clean.sh`)**:
-    - `is_protected` logic: Verification of protected branch protection (`main`, `master`, `develop`, `dev`, `staging`, `release`, `production`, `trunk`), `CURRENT_BRANCH` protection, and deletion eligibility for feature branches (`feature/*`, `bugfix-*`).
-    - CLI argument parser: Flags (`-h`, `--help`, `-n`, `--dry-run`, `-b`, `-g`, `-y`), mutual exclusion enforcement (`--branches-only` + `--gc-only`), unknown flag detection, and non-git repository rejection.
-  - **Python Linter Cascade (`bin/epylint.sh`)**:
-    - Priority cascading (`ruff check` -> `epylint` -> `pylint --single-file=y` -> warning fallback).
-    - Argument forwarding and exit code handling.
-  - **Bootstrap Symlink Helper (`link_file`)**:
-    - Initial creation of symlinks for non-existent targets.
-    - Idempotent no-op for pre-existing matching symlinks.
-    - Automatic backup generation (`.bak`) when conflicting regular files exist.
-    - Broken symlink replacement.
+  - **Temp Directory Consolidation**: All unit test fixtures live under a single trapped `$TIER2_TMP`.
+  - **Path Manipulation Helpers (`profile.symlink`)**: `path_contains`, `path_prepend`, `path_append`, and `dedup_path`.
+  - **Alias Cascades (`bash/bashrc.d.symlink/aliases.sh`)**: Deterministic `eza` / `lsd` / `bat` / core alias assertions using isolated `PATH` directories.
+  - **Git Maintenance (`bin/git-clean.sh`)**: Protected branch logic (`main`, `master`, `develop`, `dev`, `staging`, `release`, `production`, `trunk`, `CURRENT_BRANCH`) and CLI flag handling.
+  - **Python Linter Cascade (`bin/epylint.sh`)**: Priority cascade (`ruff` -> `epylint` -> `pylint` -> warning fallback) using a controlled minimal `EMPTY_BIN` directory containing only `basename` and `sed` symlinks.
+  - **Bootstrap Symlink Helper (`link_file`)**: Initial creation, idempotent re-run, `.bak` conflict backup, and broken symlink replacement.
 
 ### Tier 3: Integration & Sandbox E2E (`test/tier3_integration.sh`)
 
-- **SLA Budget**: \<1.5 s
+- **SLA Budget**: \<3.0 s
 - **Scope**:
-  - **Isolated Bootstrap Execution**: Invocation of `./bootstrap.sh` inside pristine sandbox environment (`$SANDBOX_HOME`).
-  - **Dotfile Target Mapping**: Verification that all 16 user dotfiles (`~/.bashrc`, `~/.profile`, `~/.bash_profile`, `~/.bashrc.d`, `~/.emacs`, `~/.emacs.d`, `~/.gitconfig`, `~/.gitignore_global`, `~/.tmux.conf`, `~/.vimrc`, `~/.dir_colors`, `~/.inputrc`, `~/.pdbrc`, `~/.pythonrc`, `~/.hushlogin`, `~/.latexmkrc`, `~/.bin`) resolve to canonical repository targets.
-  - **Bootstrap Idempotency**: Re-execution of `./bootstrap.sh` produces zero exit code errors, generates zero new backup files, and preserves symlinks.
-  - **Interactive Bash Initialization**: `HOME=$SANDBOX_HOME bash -i -c "exit 0"` loads cleanly, verifying environment readiness (`PS1`, aliases, `DOTFILES_PROFILE_LOADED`).
-  - **Batch Emacs Initialization**: `HOME=$SANDBOX_HOME emacs -Q --batch -l early-init.el -l init.el` initializes and exits with code 0.
-  - **Tmux Configuration**: Parsing and loading validation via `tmux -f ~/.tmux.conf start-server \; kill-server`.
-  - **SSH Security & Permissions**: Strict enforcement of `0700` on `~/.ssh` and `0600` on `~/.ssh/config` and private keys (`github`, `google_compute_engine`), `0644` on public keys.
+  - **Isolated Repo Sandbox Bootstrap**: Executes `${SANDBOX_REPO}/bootstrap.sh` with `HOME=$SANDBOX_HOME`, `DOTFILES_SKIP_OS_SETUP=1`, `DOTFILES_LOG_DIR=$SANDBOX_HOME/logs`, and `PATH="$SANDBOX_HOME/mock_bin:$PATH"`.
+  - **Dotfile Target Mapping**: Verifies all 17 symlinked dotfiles and `~/.bin` resolve into `$SANDBOX_REPO` (not live `$PROJECT_ROOT`).
+  - **Bootstrap Idempotency**: Re-executing bootstrap exits `0`, generates zero new `.bak` files, and preserves all symlinks.
+  - **Interactive Bash Initialization**: `env -u SSH_CONNECTION -u TMUX HOME=$SANDBOX_HOME bash -i` exits `0` and loads aliases and `PS1`.
+  - **Batch Emacs Initialization**: `HOME=$SANDBOX_HOME emacs -Q --batch -l early-init.el -l ~/.emacs --eval "(kill-emacs 0)"` exits `0`.
+  - **Tmux Configuration**: `tmux -f ~/.tmux.conf -S "$SANDBOX_HOME/tmux.sock" start-server \; kill-server` exits `0` without writing to `/tmp/tmux-$UID/`.
+  - **SSH Security & Permissions**: Fail-closed `stat` enforcement of `0700` on `~/.ssh`, strict `0600` on `~/.ssh/config` and private keys, and `0644` on public keys.
+  - **Zero Live-Repo Mutation**: Verifies `$PROJECT_ROOT/logs` is not created and `git status --porcelain` is unchanged.
 
 ### Tier 4: Performance & Benchmarking (`test/tier4_perf.sh`)
 
-- **SLA Budget**: \<2.0 s
+- **SLA Budget**: \<8.0 s
 - **Scope**:
-  - **Interactive Bash Startup Latency**: 10-iteration benchmark measuring startup latency against the \<40ms SLA budget.
-  - **Subshell Fork Audit**: Auditing `.bashrc` sourcing to ensure zero subshell PID drift and zero unnecessary forks during shell initialization.
-  - **Batch Emacs Startup Latency**: Benchmark measuring Emacs batch initialization against the \<300ms SLA target.
-  - **Harness Overhead Audit**: Overall validation overhead benchmarking.
+  - **Interactive Bash Startup Latency**: 10-iteration `env -u SSH_CONNECTION -u TMUX bash -i -c "exit 0"` benchmark enforced against `<150ms` CI budget (`<40ms` local target).
+  - **Interactive Sourcing & Prompt Structure**: Verifies interactive Bash initializes `PS1` and `_run_precmd_functions`, and asserts `prompt.sh` defines its functions with zero top-level command substitutions.
+  - **Batch Emacs Startup Latency**: Captures real exit code (fails on non-zero) and enforces `<800ms` Linux / `<1500ms` macOS latency budgets with no bypasses.
+  - **Harness Overhead**: Confirms total Tier 4 runtime stays within budget.
+
+### Tier 5: Adversarial Stress & Edge Cases (`test/tier5_adversarial.sh`)
+
+- **SLA Budget**: \<15.0 s
+- **Scope**:
+  - **Prompt Stress (500x renders)**: Executes 500 prompt renders both outside and inside a synthetic Git repository (using `-c commit.gpgsign=false`), asserting zero render errors, zero leaked background jobs, intact `PS1`, accurate `(Git:main)` expansion, clean reset outside Git, and latency bounds.
+  - **Lazy Completion Stress**: Verifies `complete -D` registration, `124` readline retry handoff, self-unsetting, `g` alias binding, graceful fallback, and 100 consecutive dynamic completion loader evaluations with zero errors.
+  - **`git-clean.sh` Adversarial Safety**: Fuzzes special-character branches, leading-dash branch names, unmerged branches, protected branches, and detached `HEAD` state.
+  - **Path Helper Stress**: 500x redundant prepend/append idempotency, colon floods, and real glob metacharacters (`dir*glob`, `a?b`) in a directory with matching entries to verify `set -f` protection.
+
+### Security Regression Suites (`test/security_*.sh`)
+
+- **SLA Budget**: \<15.0 s
+- **Auto-Discovery**: `./test/test_dotfiles.sh` automatically discovers and runs all `test/security_*.sh` scripts in sorted order during default, `--all`, and `--security` runs.
+- **`test/security_harness.sh`**: Verifies fail-closed CLI behavior (`--unknown-flag` exits `1`, `-v --tier-1` executes Tier 1), absence of exit-code masking and `$BASHPID` tautologies, sandbox isolation invariants, CI workflow least-privilege permissions and 40-char SHA pinning, Dependabot/governance files, and zero tracked private-key headers or corporate internal domains.
 
 ______________________________________________________________________
 
 ## 3. Test Runner CLI Usage
 
-The master runner `./test/test_dotfiles.sh` provides unified execution, selective tier targeting, and clean terminal reporting:
-
 ```bash
-# Run complete test suite (all 4 tiers)
+# Run complete test suite (Tiers 1-5 + all security_*.sh suites)
 ./test/test_dotfiles.sh
+./test/test_dotfiles.sh --all
 
-# Run specific tiers
-./test/test_dotfiles.sh --tier-1   # Static & syntax validation
-./test/test_dotfiles.sh --tier-2   # Unit tests & component isolation
-./test/test_dotfiles.sh --tier-3   # Integration & sandbox E2E
-./test/test_dotfiles.sh --tier-4   # Performance & benchmarking
+# Strict CI mode (fails on any skipped test)
+CI=true ./test/test_dotfiles.sh --all
+
+# Run specific tiers or security suites
+./test/test_dotfiles.sh --tier-1    # Static & syntax validation
+./test/test_dotfiles.sh --tier-2    # Unit tests & component isolation
+./test/test_dotfiles.sh --tier-3    # Integration & sandbox E2E
+./test/test_dotfiles.sh --tier-4    # Performance & benchmarking
+./test/test_dotfiles.sh --tier-5    # Adversarial stress & edge cases
+./test/test_dotfiles.sh --security  # Auto-discovered security_*.sh suites
+
+# Combine verbose mode with selective or full runs
+./test/test_dotfiles.sh -v --tier-1
 
 # List available tiers and SLA targets
 ./test/test_dotfiles.sh --list
-
-# View help and options
-./test/test_dotfiles.sh --help
 ```
 
 ______________________________________________________________________
 
 ## 4. Test File Structure
 
-```
+```text
 test/
 ├── test_dotfiles.sh       # Unified master test runner CLI
-├── test_helpers.sh        # Shared assertion library, timers, sandbox utilities
-├── tier1_static.sh        # Tier 1: Static & syntax validation (<200ms)
-├── tier2_unit.sh          # Tier 2: Unit & component isolation (<500ms)
-├── tier3_integration.sh   # Tier 3: Integration & sandbox E2E (<1.5s)
-└── tier4_perf.sh          # Tier 4: Performance & benchmarking (<2.0s)
+├── test_helpers.sh        # Shared assertions, timers, fail-closed stat, sandbox repo utilities
+├── tier1_static.sh        # Tier 1: Static & syntax validation (<10.0s)
+├── tier2_unit.sh          # Tier 2: Unit & component isolation (<1.0s)
+├── tier3_integration.sh   # Tier 3: Integration & sandbox E2E (<3.0s)
+├── tier4_perf.sh          # Tier 4: Performance & benchmarking (<8.0s)
+├── tier5_adversarial.sh   # Tier 5: Adversarial stress & edge cases (<15.0s)
+└── security_harness.sh    # Security regression & CI governance suite (<15.0s)
 ```
