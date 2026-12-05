@@ -1,12 +1,9 @@
-# Enable tab completion
-import rlcompleter
-import pdb
-pdb.Pdb.complete = rlcompleter.Completer(locals()).complete
-
-# Sometimes when you do something funky, you may lose your terminal echo. This
-# should restore it when spanwning new pdb.
-import termios, sys
-termios_fd = sys.stdin.fileno()
-termios_echo = termios.tcgetattr(termios_fd)
-termios_echo[3] = termios_echo[3] | termios.ECHO
-termios_result = termios.tcsetattr(termios_fd, termios.TCSADRAIN, termios_echo)
+# Python debugger (.pdbrc) configuration.
+#
+# Python 3.2+ pdb includes native tab completion (legacy rlcompleter
+# monkey-patching is unnecessary and risks CWD import hijacking).
+# Terminal echo is intentionally not mutated on startup so masked input is
+# never exposed and non-TTY sessions do not raise termios.error.
+#
+# Opt-in helper to restore terminal echo manually when needed:
+alias fixecho import sys; _p = list(sys.path); sys.path[:] = [x for x in _p if x and x.startswith("/")]; import os; _c = {"", ".", os.getcwd(), os.path.realpath(os.getcwd())}; sys.path[:] = [x for x in _p if x not in _c and x.startswith("/") and os.path.realpath(x) not in _c]; import termios; _fd = sys.stdin.fileno() if sys.stdin.isatty() else -1; _a = termios.tcgetattr(_fd) if _fd >= 0 else None; (_a is not None and termios.tcsetattr(_fd, termios.TCSADRAIN, [_a[0], _a[1], _a[2], _a[3] | termios.ECHO, _a[4], _a[5], _a[6]])); sys.path[:] = _p; del _p, _c, _fd, _a

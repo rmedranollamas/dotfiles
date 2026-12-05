@@ -9,7 +9,6 @@
 # - Supports --dry-run, --branches-only, --gc-only, and --yes flags
 
 set -eo pipefail
-shopt -s extglob
 
 DRY_RUN=false
 BRANCHES_ONLY=false
@@ -19,6 +18,7 @@ AUTO_YES=false
 PROTECTED_BRANCHES=("main" "master" "develop" "dev" "staging" "release" "production" "trunk")
 
 usage() {
+  local exit_code="${1:-0}"
   cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
 
@@ -31,7 +31,7 @@ Options:
 
 Protected branches: ${PROTECTED_BRANCHES[*]}
 EOF
-  exit 0
+  exit "${exit_code}"
 }
 
 # Parse command-line arguments
@@ -54,11 +54,11 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      usage
+      usage 0
       ;;
     *)
       echo "Unknown option: $1" >&2
-      usage
+      usage 1
       ;;
   esac
 done
@@ -74,7 +74,7 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 1
 fi
 
-CURRENT_BRANCH="$(git branch --show-current 2>/dev/null || echo "")"
+CURRENT_BRANCH="$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "")"
 
 # Determine default target branch (e.g. main or master)
 get_default_branch() {
@@ -100,6 +100,7 @@ is_protected() {
   if [[ -n "${CURRENT_BRANCH}" && "${branch}" == "${CURRENT_BRANCH}" ]]; then
     return 0
   fi
+  local p
   for p in "${PROTECTED_BRANCHES[@]}"; do
     if [[ "${branch}" == "${p}" ]]; then
       return 0
@@ -110,7 +111,7 @@ is_protected() {
 
 # Step 1: Branch Cleanup
 cleanup_branches() {
-  local target_branch
+  local target_branch target_oid=""
   target_branch="$(get_default_branch)"
 
   echo "==> Fetching and pruning remote tracking branches..."
@@ -120,17 +121,24 @@ cleanup_branches() {
     git fetch --prune --all 2>&1 || git fetch --prune 2>&1 || true
   fi
 
-  echo "==> Inspecting merged local branches against '${target_branch}'..."
+  if ! target_oid="$(git rev-parse --verify --quiet "refs/heads/${target_branch}^{commit}" 2>/dev/null)"; then
+    target_oid="$(git rev-parse --verify --quiet "refs/remotes/origin/${target_branch}^{commit}" 2>/dev/null || true)"
+  fi
+  if [[ -z "${target_oid}" ]]; then
+    echo "Error: Could not resolve default branch '${target_branch}' to a commit (checked refs/heads/${target_branch} and refs/remotes/origin/${target_branch})." >&2
+    return 1
+  fi
+
+  echo "==> Inspecting merged local branches against '${target_branch}' (${target_oid:0:12})..."
   local merged_branches=()
+  local branch
   while IFS= read -r branch; do
-    branch="${branch##*([ *])}"
-    branch="${branch%%*([[:space:]])}"
-    [[ -z "${branch}" || "${branch}" == \(* || "${branch}" == "HEAD" ]] && continue
+    [[ -z "${branch}" ]] && continue
     if is_protected "${branch}"; then
       continue
     fi
     merged_branches+=("${branch}")
-  done < <(git branch --merged "${target_branch}" 2>/dev/null || git branch --merged HEAD 2>/dev/null || true)
+  done < <(git for-each-ref --merged="${target_oid}" --format='%(refname:short)' refs/heads)
 
   if [[ ${#merged_branches[@]} -eq 0 ]]; then
     echo "  No merged local branches to remove."
@@ -138,6 +146,7 @@ cleanup_branches() {
   fi
 
   echo "  Found ${#merged_branches[@]} merged branch(es) eligible for deletion:"
+  local b
   for b in "${merged_branches[@]}"; do
     echo "    - ${b}"
   done
@@ -161,7 +170,9 @@ cleanup_branches() {
   if [[ "${do_delete}" == true ]]; then
     for b in "${merged_branches[@]}"; do
       echo "  Deleting branch '${b}'..."
-      git branch -d -- "${b}" 2>/dev/null || git branch -D -- "${b}" 2>/dev/null || true
+      if ! git branch -d -- "${b}"; then
+        echo "  Warning: could not safely delete branch '${b}' (skipping; refusing force-delete)." >&2
+      fi
     done
     echo "  Branch cleanup complete."
   else

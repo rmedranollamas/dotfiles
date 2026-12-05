@@ -3,13 +3,21 @@
 #
 # macOS 13 Ventura Defaults and System Configuration
 
-log="${DOTFILES_ROOT:-$HOME/dotfiles}/logs/os.install.log"
-mkdir -p "$(dirname "$log")"
-touch "${log}"
+log_dir="${DOTFILES_LOG_DIR:-${DOTFILES_ROOT:-$HOME/dotfiles}/logs}"
+# shellcheck disable=SC2174  # umask 077 ensures intermediate directories are also 0700
+(umask 077 && mkdir -m 700 -p "${log_dir}")
+chmod 700 "${log_dir}"
+log="${log_dir}/os.install.log"
+if [[ -L "${log}" ]]; then
+  echo "Refusing to write to symlinked log file: ${log}" >&2
+  exit 1
+fi
+(umask 077 && touch "${log}")
+chmod 600 "${log}"
 
 # Ask for administrator password upfront if running interactively
 if [[ -t 0 ]] && ! sudo -n -v &>/dev/null; then
-  sudo -v
+  sudo -v || true
 fi
 
 ###############################################################################
@@ -17,7 +25,8 @@ fi
 ###############################################################################
 
 # Disable the sound effects on boot
-sudo nvram SystemAudioVolume=" " 2>/dev/null || true
+sudo -n nvram SystemAudioVolume=" " 2>/dev/null || true
+sudo -k 2>/dev/null || true
 
 # Increase window resize speed for Cocoa applications
 defaults write NSGlobalDomain NSWindowResizeTime -float 0.001
@@ -116,11 +125,6 @@ defaults write NSGlobalDomain com.apple.springing.delay -float 0
 defaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true
 defaults write com.apple.desktopservices DSDontWriteUSBStores -bool true
 
-# Disable disk image verification
-defaults write com.apple.frameworks.diskimages skip-verify -bool true
-defaults write com.apple.frameworks.diskimages skip-verify-locked -bool true
-defaults write com.apple.frameworks.diskimages skip-verify-remote -bool true
-
 # Disable the warning before emptying the Trash
 defaults write com.apple.finder WarnOnEmptyTrash -bool false
 
@@ -214,9 +218,9 @@ defaults write com.apple.TextEdit PlainTextEncodingForWrite -int 4
 ###############################################################################
 
 if [[ -t 0 ]]; then
-  for app in "Activity Monitor" "Dock" "Finder" "Mail" "Safari" "SystemUIServer" "Terminal"; do
+  for app in "Activity Monitor" "Dock" "Finder" "Mail" "Safari" "SystemUIServer"; do
     killall "${app}" >/dev/null 2>&1 || true
   done
 fi
 
-unset log
+unset log log_dir

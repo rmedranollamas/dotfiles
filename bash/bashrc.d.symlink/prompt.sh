@@ -5,14 +5,12 @@
 _update_git_prompt() {
   __git_prompt_str=""
   if declare -F __git_ps1 >/dev/null 2>&1; then
-    local saved_ps1="${PS1}"
-    __git_ps1 "" "" "(Git:%s) "
-    eval "__git_prompt_str=\"${PS1}\""
-    PS1="${saved_ps1}"
+    __git_prompt_str="$(__git_ps1 "(Git:%s) ")"
   fi
 }
 
 # Always use colors - all ANSI escapes wrapped in \[...\]
+# shellcheck disable=SC2016  # PS1 must expand ${__git_prompt_str} once at prompt time as literal data
 PS1='\[\e[0;34m\]${__git_prompt_str}\[\e[0m\]\[\e[1;34m\]\W\[\e[0m\] \[\e[0;32m\]\$\[\e[0m\] '
 PS2='\[\e[0;31m\]>\[\e[0m\] '
 

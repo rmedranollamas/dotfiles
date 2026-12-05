@@ -390,7 +390,7 @@ EOF
 
   local rc=0 out
   out=$(PATH="${MOCK_BIN}:${EMPTY_BIN}" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1) || rc=$?
-  assert_contains "MOCK_RUFF_CALLED: check test_file.py" "$out" "epylint.sh prioritizes ruff when available"
+  assert_contains "MOCK_RUFF_CALLED: check -- test_file.py" "$out" "epylint.sh prioritizes ruff with -- option terminator"
 
   # Priority 2: epylint (when ruff not present)
   rm -f "${MOCK_BIN}/ruff"
@@ -402,7 +402,7 @@ EOF
 
   rc=0
   out=$(PATH="${MOCK_BIN}:${EMPTY_BIN}" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1) || rc=$?
-  assert_contains "MOCK_EPYLINT_CALLED: test_file.py" "$out" "epylint.sh falls back to epylint when ruff missing"
+  assert_contains "MOCK_EPYLINT_CALLED: --rcfile=/dev/null -- test_file.py" "$out" "epylint.sh falls back to epylint with --rcfile=/dev/null and --"
 
   # Priority 3: pylint (when ruff and epylint missing)
   rm -f "${MOCK_BIN}/epylint"
@@ -414,7 +414,7 @@ EOF
 
   rc=0
   out=$(PATH="${MOCK_BIN}:${EMPTY_BIN}" "${EPYLINT_SCRIPT}" "test_file.py" 2>&1) || rc=$?
-  assert_contains "MOCK_PYLINT_CALLED: --single-file=y" "$out" "epylint.sh falls back to pylint when others missing"
+  assert_contains "MOCK_PYLINT_CALLED: --rcfile=/dev/null --output-format=parseable -- test_file.py" "$out" "epylint.sh falls back to pylint with --rcfile=/dev/null and --"
 
   # Fallback: No linters available (strict minimal EMPTY_BIN, never /bin or /usr/bin)
   rm -f "${MOCK_BIN}/pylint"
@@ -433,45 +433,26 @@ test_bootstrap_link_file() {
   local MOCK_FS="${TIER2_TMP}/mock_fs"
   mkdir -p "$MOCK_FS"
 
-  # Isolated link_file implementation matching bootstrap.sh
-  link_file_fn() {
-    local src="$1"
-    local dest="$2"
-
-    if [[ -L "$dest" ]] && [[ "$(readlink -f "$dest" 2>/dev/null || readlink "$dest" 2>/dev/null)" == "$(readlink -f "$src" 2>/dev/null || echo "$src")" ]]; then
-      echo "OK:already points to $src"
-      return 0
-    fi
-
-    if [[ -e "$dest" || -L "$dest" ]]; then
-      echo "INFO:Backing up $dest to $dest.bak"
-      mv "$dest" "$dest.bak"
-    fi
-
-    ln -sfn "$src" "$dest"
-    echo "OK:symlink created"
-  }
-
   local SRC_FILE="${MOCK_FS}/source.symlink"
   local DEST_FILE="${MOCK_FS}/target_link"
   echo "content-v1" > "$SRC_FILE"
 
-  # Step 1: Initial link creation
+  # Source real link_file from bootstrap.sh inside subshells to avoid mutating test harness state
   local out1
-  out1=$(link_file_fn "$SRC_FILE" "$DEST_FILE")
-  assert_contains "symlink created" "$out1" "link_file creates symlink when target does not exist"
+  out1=$(DOTFILES_LOG_DIR="${TIER2_TMP}/logs" bash -c 'source "$1" && link_file "$2" "$3"' _ "${PROJECT_ROOT}/bootstrap.sh" "$SRC_FILE" "$DEST_FILE")
+  assert_contains "created" "$out1" "link_file creates symlink when target does not exist"
   assert_symlink "$DEST_FILE" "$SRC_FILE" "link_file created valid symlink"
 
   # Step 2: Idempotent second invocation
   local out2
-  out2=$(link_file_fn "$SRC_FILE" "$DEST_FILE")
+  out2=$(DOTFILES_LOG_DIR="${TIER2_TMP}/logs" bash -c 'source "$1" && link_file "$2" "$3"' _ "${PROJECT_ROOT}/bootstrap.sh" "$SRC_FILE" "$DEST_FILE")
   assert_contains "already points to" "$out2" "link_file detects existing correct symlink idempotently"
 
   # Step 3: Conflict handling when regular file exists
   rm -f "$DEST_FILE"
   echo "pre-existing user file" > "$DEST_FILE"
   local out3
-  out3=$(link_file_fn "$SRC_FILE" "$DEST_FILE")
+  out3=$(DOTFILES_LOG_DIR="${TIER2_TMP}/logs" bash -c 'source "$1" && link_file "$2" "$3"' _ "${PROJECT_ROOT}/bootstrap.sh" "$SRC_FILE" "$DEST_FILE")
   assert_contains "Backing up" "$out3" "link_file creates backup (.bak) on conflicting regular file"
   assert_file_exists "${DEST_FILE}.bak" "backup file exists"
   assert_symlink "$DEST_FILE" "$SRC_FILE" "symlink correctly replaced regular file"
@@ -480,7 +461,7 @@ test_bootstrap_link_file() {
   rm -f "$SRC_FILE" "$DEST_FILE" "${DEST_FILE}.bak"
   ln -s "/nonexistent/old_file" "$DEST_FILE"
   echo "content-v2" > "$SRC_FILE"
-  link_file_fn "$SRC_FILE" "$DEST_FILE" >/dev/null
+  DOTFILES_LOG_DIR="${TIER2_TMP}/logs" bash -c 'source "$1" && link_file "$2" "$3"' _ "${PROJECT_ROOT}/bootstrap.sh" "$SRC_FILE" "$DEST_FILE" >/dev/null
   assert_symlink "$DEST_FILE" "$SRC_FILE" "link_file replaces broken symlink cleanly"
 }
 test_bootstrap_link_file

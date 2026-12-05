@@ -1,12 +1,96 @@
-# Enable syntax completion on the Python shell
+# Enable syntax completion and private history on the Python interactive shell.
+# Strips CWD entries from sys.path while importing stdlib modules (SEC-007)
+# and enforces 0600 permissions on ~/.python_history (SEC-042).
 
-try:
-    import readline
-except ImportError:
-    pass
-else:
-    import rlcompleter
-    if 'libedit' in (readline.__doc__ or ''):
-        readline.parse_and_bind("bind ^I rl_complete")
-    else:
-        readline.parse_and_bind("tab: complete")
+def _dotfiles_setup_pythonrc():
+    import sys
+
+    orig_path = list(sys.path)
+    try:
+        # Remove empty, relative, and current-working-directory entries before
+        # importing any non-builtin module (including os, readline, rlcompleter, atexit).
+        cwd_entries = {"", "."}
+        if "posix" in sys.builtin_module_names:
+            import posix
+            try:
+                cwd_entries.add(posix.getcwd())
+            except OSError:
+                pass
+
+        sys.path[:] = [
+            p for p in orig_path
+            if p not in cwd_entries
+            and (p.startswith("/") or (len(p) >= 2 and p[1] == ":"))
+        ]
+
+        import os
+
+        try:
+            cwd = os.getcwd()
+            cwd_entries.add(cwd)
+            cwd_entries.add(os.path.realpath(cwd))
+        except OSError:
+            pass
+
+        def _is_cwd_entry(entry):
+            if entry in cwd_entries:
+                return True
+            if not (entry.startswith("/") or (len(entry) >= 2 and entry[1] == ":")):
+                return True
+            try:
+                return os.path.realpath(entry) in cwd_entries
+            except OSError:
+                return False
+
+        sys.path[:] = [p for p in orig_path if not _is_cwd_entry(p)]
+
+        try:
+            import atexit
+            import readline
+            import rlcompleter  # noqa: F401
+        except ImportError:
+            return
+
+        if "libedit" in (readline.__doc__ or ""):
+            readline.parse_and_bind("bind ^I rl_complete")
+        else:
+            readline.parse_and_bind("tab: complete")
+
+        histfile = os.path.join(os.path.expanduser("~"), ".python_history")
+
+        def _ensure_private_history(path):
+            try:
+                if os.path.islink(path):
+                    return False
+                if not os.path.exists(path):
+                    flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+                    fd = os.open(path, flags, 0o600)
+                    os.close(fd)
+                os.chmod(path, 0o600)
+                return True
+            except OSError:
+                return False
+
+        if _ensure_private_history(histfile):
+            if readline.get_current_history_length() == 0:
+                try:
+                    readline.read_history_file(histfile)
+                except OSError:
+                    pass
+
+        def _save_history(path=histfile, _os=os, _rl=readline):
+            try:
+                if _os.path.islink(path):
+                    return
+                _rl.write_history_file(path)
+                _os.chmod(path, 0o600)
+            except OSError:
+                pass
+
+        atexit.register(_save_history)
+    finally:
+        sys.path[:] = orig_path
+
+
+_dotfiles_setup_pythonrc()
+del _dotfiles_setup_pythonrc

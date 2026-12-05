@@ -7,7 +7,7 @@ export LESS='-R'
 # Make less more friendly for non-text input files, see lesspipe(1).
 if [[ -x /usr/bin/lesspipe ]]; then
   export LESSOPEN="| /usr/bin/lesspipe %s"
-  export LESSCLOSE="%s"
+  unset LESSCLOSE
 fi
 
 # Colored man pages using less.

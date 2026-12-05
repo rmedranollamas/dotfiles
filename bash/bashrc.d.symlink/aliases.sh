@@ -53,7 +53,7 @@ alias grep='grep --color=auto --exclude-dir={.git,.hg,.svn,node_modules}'
 
 # Lazy evaluation of EDITOR
 alias e='${EDITOR:-nano}'
-alias se='sudo -E ${EDITOR:-nano}'
+alias se='sudoedit'
 
 # Development and helper aliases
 alias g='git '
