@@ -385,7 +385,7 @@ EOF
   # 2) Invoking fixecho via real pdb on the PTY ACTUALLY restores termios.ECHO while sanitizing CWD from sys.path
   local pty_pdb_out pty_pdb_rc=0
   pty_pdb_out=$(
-    HOME="$py_home" PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 -c '
+    HOME="$py_home" PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 PYTHON_BASIC_REPL=1 NO_COLOR=1 python3 -c '
 import os, pty, select, subprocess, sys, termios, time
 
 hostile_cwd, target = sys.argv[1], sys.argv[2]
