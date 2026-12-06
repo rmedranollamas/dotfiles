@@ -434,13 +434,15 @@ def run_pdb_pty(commands):
         close_fds=True, start_new_session=True,
     )
     deadline = time.time() + 5
+    transcript = bytearray()
     buf = drain_until(master, b"(Pdb)", deadline)
-    assert b"(Pdb)" in buf, f"missing (Pdb) prompt: {buf!r}"
+    transcript.extend(buf)
+    assert b"(Pdb)" in buf, f"missing (Pdb) prompt: {bytes(transcript)!r}"
     # Drain master continuously after each command: on macOS BSD TTYs, termios.TCSADRAIN
     # in fixecho blocks until the PTY master has read all pending slave output.
     for cmd in commands[:-1]:
         os.write(master, cmd)
-        drain_until(master, b"(Pdb)", deadline)
+        transcript.extend(drain_until(master, b"(Pdb)", deadline))
     # Inspect ECHO on the live PTY while parked at (Pdb), after .pdbrc and commands ran
     echo_live = bool(termios.tcgetattr(slave)[3] & termios.ECHO)
     os.write(master, commands[-1])
@@ -448,8 +450,10 @@ def run_pdb_pty(commands):
         r, _, _ = select.select([master], [], [], 0.05)
         if r:
             try:
-                if not os.read(master, 4096):
+                chunk = os.read(master, 4096)
+                if not chunk:
                     break
+                transcript.extend(chunk)
             except OSError:
                 break
         if proc.poll() is not None:
@@ -457,24 +461,24 @@ def run_pdb_pty(commands):
     rc = proc.wait(timeout=2)
     os.close(slave)
     os.close(master)
-    return rc, echo_live
+    return rc, echo_live, bytes(transcript)
 
-rc_no_fix, echo_no_fix = run_pdb_pty([b"quit\n"])
-assert rc_no_fix == 0, f"pdb quit rc={rc_no_fix}"
-assert not echo_no_fix, "pdb startup unexpectedly re-enabled ECHO without fixecho"
+rc_no_fix, echo_no_fix, tr_no_fix = run_pdb_pty([b"quit\n"])
+assert rc_no_fix == 0, f"pdb quit rc={rc_no_fix} tr={tr_no_fix!r}"
+assert not echo_no_fix, f"pdb startup unexpectedly re-enabled ECHO without fixecho: tr={tr_no_fix!r}"
 
-rc_fix, echo_fix = run_pdb_pty([
+rc_fix, echo_fix, tr_fix = run_pdb_pty([
     b"!import sys, os; sys.path.insert(0, \".\"); sys.path.insert(0, os.getcwd())\n",
     b"fixecho\n",
     b"quit\n",
 ])
-assert rc_fix == 0, f"pdb fixecho+quit rc={rc_fix}"
-assert echo_fix, "fixecho failed to restore termios.ECHO on PTY"
+assert rc_fix == 0, f"pdb fixecho+quit rc={rc_fix} tr={tr_fix!r}"
+assert echo_fix, f"fixecho failed to restore termios.ECHO on PTY (py={sys.version.split()[0]}): tr={tr_fix!r}"
 print("PDB_PTY_ECHO_OK")
 ' "$hostile_cwd" "${WORK_TMP}/sample_target.py" 2>&1
   ) || pty_pdb_rc=$?
   if [[ "$pty_pdb_rc" -ne 0 ]]; then
-    printf "     [Debug] pdbrc PTY output: %s\n" "${pty_pdb_out:0:400}" >&2
+    printf "     [Debug] pdbrc PTY output: %s\n" "${pty_pdb_out:0:1200}" >&2
   fi
   assert_exit_code 0 "$pty_pdb_rc" "SEC-028: real PTY pdbrc fixecho test exits 0"
   assert_contains "PDB_PTY_ECHO_OK" "$pty_pdb_out" "SEC-028: pdbrc startup preserves masked ECHO and fixecho restores termios.ECHO on real PTY"
