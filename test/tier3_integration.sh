@@ -887,6 +887,7 @@ chmod 700 "${LPLAT_HOME}/.linuxbrew/bin/brew"
 # Cold cache run
 LPLAT_1=$(
   HOME="${LPLAT_HOME}" XDG_CACHE_HOME="${LPLAT_HOME}/.cache" TEST_BREW_COUNTER="${BREW_COUNTER}" \
+    PATH="/usr/bin:/bin" \
     bash -c '
       OSTYPE=linux-gnu
       source "$1"

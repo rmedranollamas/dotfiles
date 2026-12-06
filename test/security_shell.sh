@@ -412,23 +412,23 @@ def drain_until(master, needle, deadline):
 
 def run_pdb_pty(commands):
     master, slave = pty.openpty()
-    attrs = termios.tcgetattr(slave)
-    attrs[3] &= ~termios.ECHO
-    termios.tcsetattr(slave, termios.TCSANOW, attrs)
-    assert not (termios.tcgetattr(slave)[3] & termios.ECHO), "ECHO failed to disable"
-    # Use real pdb.Pdb reading ~/.pdbrc with use_rawinput=False so macOS BSD libedit
-    # does not mutate termios.ECHO inside input() independently of pdbrc.symlink.
-    # Strip CWD from initial sys.path before pdb.__init__ (matching `python3 -m pdb target`
-    # when target is outside CWD); the fixecho test explicitly re-injects "." and CWD
-    # into sys.path before invoking fixecho to verify SEC-007 sanitization.
+    # Disable ECHO inside child AFTER pdb.Pdb().__init__() (so macOS BSD libedit
+    # rl_initialize() cannot re-enable ECHO before .pdbrc executes) and BEFORE
+    # p.run() executes ~/.pdbrc rcLines. Strip CWD from initial sys.path before
+    # pdb.__init__ (matching python3 -m pdb target when target is outside CWD);
+    # the fixecho case explicitly re-injects "." and CWD before running fixecho.
+    child_code = (
+        "import sys; "
+        "sys.path = [x for x in sys.path if x not in (\"\", \".\")]; "
+        "import pdb, termios; p = pdb.Pdb(); p.use_rawinput = False; "
+        "a = termios.tcgetattr(0); a[3] &= ~termios.ECHO; "
+        "termios.tcsetattr(0, termios.TCSANOW, a); "
+        "assert not (termios.tcgetattr(0)[3] & termios.ECHO), \"ECHO failed to disable\"; "
+        "del termios, a; sys.modules.pop(\"termios\", None); "
+        "p.run(compile(open(sys.argv[1]).read(), sys.argv[1], \"exec\"))"
+    )
     proc = subprocess.Popen(
-        [
-            "python3", "-c",
-            "import sys; sys.path = [x for x in sys.path if x not in (\"\", \".\")]; "
-            "import pdb; p = pdb.Pdb(); p.use_rawinput = False; "
-            "p.run(compile(open(sys.argv[1]).read(), sys.argv[1], \"exec\"))",
-            target,
-        ],
+        ["python3", "-c", child_code, target],
         stdin=slave, stdout=slave, stderr=slave,
         cwd=hostile_cwd, env=child_env,
         close_fds=True, start_new_session=True,
@@ -441,6 +441,8 @@ def run_pdb_pty(commands):
     for cmd in commands[:-1]:
         os.write(master, cmd)
         drain_until(master, b"(Pdb)", deadline)
+    # Inspect ECHO on the live PTY while parked at (Pdb), after .pdbrc and commands ran
+    echo_live = bool(termios.tcgetattr(slave)[3] & termios.ECHO)
     os.write(master, commands[-1])
     while time.time() < deadline:
         r, _, _ = select.select([master], [], [], 0.05)
@@ -453,10 +455,9 @@ def run_pdb_pty(commands):
         if proc.poll() is not None:
             break
     rc = proc.wait(timeout=2)
-    echo_after = bool(termios.tcgetattr(slave)[3] & termios.ECHO)
     os.close(slave)
     os.close(master)
-    return rc, echo_after
+    return rc, echo_live
 
 rc_no_fix, echo_no_fix = run_pdb_pty([b"quit\n"])
 assert rc_no_fix == 0, f"pdb quit rc={rc_no_fix}"
