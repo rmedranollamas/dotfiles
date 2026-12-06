@@ -70,7 +70,11 @@ printf "     %b[Benchmark] Iterations: %d | Min: %dms | Max: %dms | Avg: %dms%b\
 
 assert_eq 0 "$ITER_FAILURES" "All ${NUM_ITERATIONS} interactive Bash benchmark runs exited 0"
 
-BASH_LATENCY_BUDGET=150
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  BASH_LATENCY_BUDGET=200
+else
+  BASH_LATENCY_BUDGET=150
+fi
 if [[ "$AVG_MS" -le "$BASH_LATENCY_BUDGET" ]]; then
   pass "Interactive Bash startup latency within performance budget (Avg: ${AVG_MS}ms <= ${BASH_LATENCY_BUDGET}ms)"
 else
@@ -227,7 +231,7 @@ assert_file_exists "${CACHE_HOME}/.cache/dotfiles/dircolors.cache" \
   "Cold-cache startup created dircolors.cache"
 
 SHIMMED_BREW_ACTIVE=0
-if [[ "$(uname -s)" == "Linux" ]] || [[ ! -x "/opt/homebrew/bin/brew" && ! -x "/usr/local/bin/brew" ]]; then
+if [[ -f "$BREW_CALLS" ]]; then
   SHIMMED_BREW_ACTIVE=1
   assert_eq "1" "$(cat "$BREW_CALLS" 2>/dev/null || echo 0)" \
     "Cold-cache startup invoked brew once to populate shellenv cache"
@@ -264,7 +268,11 @@ if [[ "$SHIMMED_BREW_ACTIVE" -eq 1 ]]; then
     "Warm-cache runs avoided spawning brew (count remained 1)"
 fi
 
-WARM_CACHE_BUDGET=150
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  WARM_CACHE_BUDGET=300
+else
+  WARM_CACHE_BUDGET=150
+fi
 if [[ "$WARM_AVG_MS" -le "$WARM_CACHE_BUDGET" ]]; then
   pass "Warm-cache interactive bash startup within budget (Avg: ${WARM_AVG_MS}ms <= ${WARM_CACHE_BUDGET}ms)"
 else

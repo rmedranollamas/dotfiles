@@ -1080,11 +1080,25 @@ cat <<'EOF' > "${STUB_DARWIN_DIR}/exec-path-from-shell.el"
 (provide 'exec-path-from-shell)
 EOF
 
+# Non-Darwin guard check in clean emacs -Q --batch with system-type explicitly bound to 'gnu/linux
+# (deterministic on both Linux and macOS hosts)
+NON_DARWIN_SCRIPT="${SANDBOX_HOME}/eval_non_darwin.el"
+cat <<'EOF' > "${NON_DARWIN_SCRIPT}"
+(require 'locate)
+(let ((system-type 'gnu/linux)
+      (locate-command "locate"))
+  (load (expand-file-name "load.d/darwin-config" (getenv "TEST_EMACS_DIR")) nil t)
+  (princ (format "LINUX_NO_MDFIND=%S\n" (not (equal locate-command "mdfind"))))
+  (princ (format "LINUX_NO_HYPER=%S\n" (null (key-binding [(hyper a)])))))
+EOF
+if NON_DARWIN_OUT=$(HOME="${SANDBOX_HOME}" TEST_EMACS_DIR="${SANDBOX_HOME}/.emacs.d" emacs -Q --batch -l "${NON_DARWIN_SCRIPT}" 2>&1); then
+  NON_DARWIN_RC=0
+else
+  NON_DARWIN_RC=$?
+fi
+
 cat <<'EOF' > "${EVAL_SCRIPT}"
 (require 'locate)
-;; On Linux (current host), darwin-config must NOT apply mdfind or Hyper bindings
-(princ (format "LINUX_NO_MDFIND=%S\n" (not (equal locate-command "mdfind"))))
-(princ (format "LINUX_NO_HYPER=%S\n" (null (key-binding [(hyper a)]))))
 
 ;; On simulated macOS in non-GUI mode: mdfind + Hyper keys active, exec-path-from-shell NOT initialized
 (add-to-list 'load-path (getenv "STUB_DARWIN_DIR"))
@@ -1125,9 +1139,10 @@ else
   DARWIN_RC=$?
 fi
 
+assert_exit_code 0 "${NON_DARWIN_RC}" "darwin-config.el non-Darwin guard check exited cleanly"
+assert_contains "LINUX_NO_MDFIND=t" "${NON_DARWIN_OUT}" "Non-Darwin host keeps default locate-command (not mdfind)"
+assert_contains "LINUX_NO_HYPER=t" "${NON_DARWIN_OUT}" "Non-Darwin host does not bind Hyper shortcuts"
 assert_exit_code 0 "${DARWIN_RC}" "darwin-config.el behavioral checks exited cleanly"
-assert_contains "LINUX_NO_MDFIND=t" "${DARWIN_OUT}" "Non-Darwin host keeps default locate-command (not mdfind)"
-assert_contains "LINUX_NO_HYPER=t" "${DARWIN_OUT}" "Non-Darwin host does not bind Hyper shortcuts"
 assert_contains "DARWIN_MDFIND=t" "${DARWIN_OUT}" "Darwin sets locate-command to mdfind"
 assert_contains "DARWIN_HYPER_BINDS=t" "${DARWIN_OUT}" "Darwin binds all 7 Hyper shortcuts (H-a/v/c/s/l/w/z)"
 assert_contains "DARWIN_HYPER_W_DELETES=t" "${DARWIN_OUT}" "Darwin H-w command deletes active window on a split frame"

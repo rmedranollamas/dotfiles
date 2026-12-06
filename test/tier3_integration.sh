@@ -1064,7 +1064,7 @@ assert_eq "$CACHE_MTIME_BEFORE" "$CACHE_MTIME_AFTER" \
 assert_file_exists "${DPLAT_HOME}/Library/Colors/Emacs.clr" \
   "platform/Darwin.sh preserved non-typedstream Emacs.clr"
 
-if [[ ! -x "/opt/homebrew/bin/brew" && ! -x "/usr/local/bin/brew" ]]; then
+if [[ -f "$DBREW_COUNTER" ]]; then
   assert_contains "OPENBLAS=${DPLAT_HOME}/homebrew/opt/openblas" "$DPLAT_1" \
     "platform/Darwin.sh set OPENBLAS when openblas keg exists"
   assert_contains "DVAR=d1" "$DPLAT_2" "platform/Darwin.sh sourced cached Darwin brew env on warm hit"
@@ -1095,9 +1095,10 @@ EOF
   assert_eq "2" "$(cat "$DBREW_COUNTER" 2>/dev/null || echo 0)" \
     "platform/Darwin.sh re-invoked brew once upon mtime invalidation"
 else
-  # On real macOS hosts, backdating cache below brew_bin mtime triggers regeneration
+  # On real macOS hosts where host brew passed trust checks, backdating cache below brew_bin mtime triggers regeneration
   python3 -c 'import os, sys; os.utime(sys.argv[1], (1000000000, 1000000000))' "$D_BREW_CACHE"
   HOME="${DPLAT_HOME}" XDG_CACHE_HOME="${DPLAT_HOME}/.cache" \
+    PATH="${DPLAT_HOME}/homebrew/bin:${PATH}" \
     bash -c 'OSTYPE=darwin22; source "$1"' _ "${SANDBOX_REPO}/bash/bashrc.d.symlink/platform/Darwin.sh" >/dev/null 2>&1
   CACHE_MTIME_REGEN=$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$D_BREW_CACHE")
   assert_ne "1000000000000000000" "$CACHE_MTIME_REGEN" \

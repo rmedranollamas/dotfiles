@@ -453,15 +453,26 @@ test_bash_module() {
   out=$(
     env -u TMUX bash -c '
       source "$1" </dev/null
+      src_rc=$?
+      echo "SRC_RC=${src_rc}"
       echo "TERM=${TERM}"
+      echo "BASH_MAJOR=${BASH_VERSINFO[0]}"
       shopt -q checkwinsize && echo "CW=on"
-      shopt -q globstar && echo "GS=on"
+      if (( BASH_VERSINFO[0] >= 4 )); then
+        shopt -q globstar && echo "GS=on"
+      fi
+      exit "$src_rc"
     ' _ "$BASH_MOD_SCRIPT" 2>&1
   ) || rc=$?
   assert_eq 0 "$rc" "bash.sh exits 0 with TMUX unset and non-TTY stdin"
+  assert_contains "SRC_RC=0" "$out" "bash.sh source returns 0 on current Bash version"
   assert_contains "TERM=xterm-256color" "$out" "bash.sh sets TERM=xterm-256color when TMUX unset"
   assert_contains "CW=on" "$out" "bash.sh enables shopt checkwinsize"
-  assert_contains "GS=on" "$out" "bash.sh enables shopt globstar"
+  if [[ "$out" == *"BASH_MAJOR=3"* ]]; then
+    assert_not_contains "invalid shell option" "$out" "bash.sh skips globstar cleanly on Bash 3.x without error"
+  else
+    assert_contains "GS=on" "$out" "bash.sh enables shopt globstar on Bash 4+"
+  fi
 
   rc=0
   out=$(
@@ -473,19 +484,24 @@ test_bash_module() {
   assert_eq 0 "$rc" "bash.sh exits 0 when TMUX is set"
   assert_contains "TERM=tmux-256color" "$out" "bash.sh sets TERM=tmux-256color when TMUX is set"
 
-  # Test stty stop "" inside a real PTY
+  # Test stty stop undef inside a real PTY via kernel termios VSTOP == PC_VDISABLE
   rc=0
   out=$(
     python3 - "$BASH_MOD_SCRIPT" <<'PY'
-import os, pty, subprocess, sys
+import os, pty, subprocess, sys, termios
 master, slave = pty.openpty()
 try:
+    vdisable = os.fpathconf(slave, "PC_VDISABLE")
     p = subprocess.run(
-        ["bash", "-c", 'source "$1"; stty -a', "_", sys.argv[1]],
+        ["bash", "-c", 'source "$1"', "_", sys.argv[1]],
         stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5
     )
+    vstop = termios.tcgetattr(slave)[6][termios.VSTOP]
+    vstop_byte = vstop[0] if isinstance(vstop, (bytes, bytearray)) else ord(vstop)
     print(f"RC={p.returncode}")
-    print(p.stdout)
+    print(f"VSTOP_DISABLED={1 if vstop_byte == vdisable else 0}")
+    if p.stderr:
+        print(f"STDERR={p.stderr.strip()}")
 finally:
     os.close(slave)
     os.close(master)
@@ -493,7 +509,7 @@ PY
   ) || rc=$?
   assert_eq 0 "$rc" "bash.sh PTY stty check exited 0"
   assert_contains "RC=0" "$out" "bash.sh succeeded in real PTY"
-  assert_contains "stop = <undef>" "$out" "bash.sh disables XOFF (stty stop '') on TTY"
+  assert_contains "VSTOP_DISABLED=1" "$out" "bash.sh disables XOFF (VSTOP == PC_VDISABLE) on TTY"
 }
 test_bash_module
 
@@ -586,6 +602,20 @@ test_history_module() {
   printf 'export DOTFILES_FZF_BINDINGS_LOADED=1\n' > "${h_home}/.fzf.bash"
   chmod 600 "${h_home}/.fzf.bash"
 
+  local sys_fzf_present=0 p
+  for p in \
+    "/usr/share/doc/fzf/examples/key-bindings.bash" \
+    "/usr/share/fzf/shell/key-bindings.bash" \
+    "/usr/share/fzf/key-bindings.bash" \
+    "/opt/homebrew/opt/fzf/shell/key-bindings.bash" \
+    "/usr/local/opt/fzf/shell/key-bindings.bash" \
+    "/home/linuxbrew/.linuxbrew/opt/fzf/shell/key-bindings.bash"; do
+    if [[ -r "$p" ]]; then
+      sys_fzf_present=1
+      break
+    fi
+  done
+
   local rc=0 out
   out=$(
     HOME="$h_home" env -u HOMEBREW_PREFIX bash -c '
@@ -603,7 +633,23 @@ test_history_module() {
   assert_contains "HISTCONTROL=ignoreboth:erasedups" "$out" "history.sh sets HISTCONTROL"
   assert_contains "HISTSIZE=25000" "$out" "history.sh sets HISTSIZE=25000"
   assert_contains "HISTFILESIZE=50000" "$out" "history.sh sets HISTFILESIZE=50000"
-  assert_contains "FZF=1" "$out" "history.sh sources trusted ~/.fzf.bash"
+  if [[ "$sys_fzf_present" -eq 0 ]]; then
+    assert_contains "FZF=1" "$out" "history.sh sources trusted ~/.fzf.bash"
+  else
+    # System fzf key-bindings take precedence over ~/.fzf.bash and break out of the loop;
+    # verify interactive sourcing actually loads real system fzf bindings.
+    local sys_rc=0 sys_out
+    sys_out=$(
+      HOME="$h_home" env -u HOMEBREW_PREFIX bash --norc -i -c '
+        source "$1"
+        if declare -F | grep -qi fzf; then
+          echo "SYS_FZF=1"
+        fi
+      ' _ "$HISTORY_SCRIPT" 2>&1
+    ) || sys_rc=$?
+    assert_eq 0 "$sys_rc" "history.sh sources system fzf key-bindings cleanly in interactive shell"
+    assert_contains "SYS_FZF=1" "$sys_out" "history.sh loads real system fzf key-binding functions"
+  fi
   assert_contains "LEAK=no" "$out" "history.sh unsets _dotfiles_history_is_trusted_path"
 }
 test_history_module

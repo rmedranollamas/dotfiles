@@ -223,13 +223,24 @@ proc = subprocess.Popen(
     close_fds=True, start_new_session=True,
 )
 os.close(slave)
-buf = bytearray()
+def read_until_prompt(expected_count, deadline):
+    buf = bytearray()
+    while time.time() < deadline and buf.count(b">>>") < expected_count:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+            except OSError:
+                break
+    return buf
 deadline = time.time() + 5
-while time.time() < deadline and b">>>" not in buf:
-    r, _, _ = select.select([master], [], [], 0.1)
-    if r:
-        buf.extend(os.read(master, 4096))
-os.write(master, b"_sec_hist_probe = 1337\nexit()\n")
+read_until_prompt(1, deadline)
+os.write(master, b"_sec_hist_probe_1337=1337\n")
+read_until_prompt(1, deadline)
+os.write(master, b"exit()\n")
 while time.time() < deadline:
     r, _, _ = select.select([master], [], [], 0.1)
     if r:
@@ -248,7 +259,8 @@ raise SystemExit(rc)
   assert_file_exists "${int_home}/.python_history" "SEC-042: interactive atexit writes ~/.python_history"
   assert_file_mode "${int_home}/.python_history" "600" "SEC-042: interactive atexit ~/.python_history has strict mode 600"
   if [[ -f "${int_home}/.python_history" ]]; then
-    assert_contains "_sec_hist_probe = 1337" "$(cat "${int_home}/.python_history")" "SEC-042: interactive atexit persisted command to ~/.python_history"
+    # Use space-free identifier so macOS BSD libedit (\040 space escaping) matches identically to GNU readline
+    assert_contains "_sec_hist_probe_1337" "$(cat "${int_home}/.python_history")" "SEC-042: interactive atexit persisted command to ~/.python_history"
   fi
 
   # Symlinked ~/.python_history refusal: pre-create ~/.python_history -> decoy_file and verify decoy is untouched
@@ -380,6 +392,24 @@ hostile_cwd, target = sys.argv[1], sys.argv[2]
 child_env = os.environ.copy()
 child_env.pop("PYTHONSAFEPATH", None)
 
+def drain_until(master, needle, deadline):
+    buf = bytearray()
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.05)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if needle and needle in buf:
+                    break
+            except OSError:
+                break
+        elif not needle:
+            break
+    return buf
+
 def run_pdb_pty(commands):
     master, slave = pty.openpty()
     attrs = termios.tcgetattr(slave)
@@ -392,23 +422,26 @@ def run_pdb_pty(commands):
         cwd=hostile_cwd, env=child_env,
         close_fds=True, start_new_session=True,
     )
-    buf = bytearray()
     deadline = time.time() + 5
-    while time.time() < deadline and b"(Pdb)" not in buf:
-        r, _, _ = select.select([master], [], [], 0.1)
-        if r:
-            buf.extend(os.read(master, 4096))
+    buf = drain_until(master, b"(Pdb)", deadline)
     assert b"(Pdb)" in buf, f"missing (Pdb) prompt: {buf!r}"
-    for cmd in commands:
+    # Drain master continuously after each command: on macOS BSD TTYs, termios.TCSADRAIN
+    # in fixecho blocks until the PTY master has read all pending slave output.
+    for cmd in commands[:-1]:
         os.write(master, cmd)
-        time.sleep(0.1)
-    rc = proc.wait(timeout=5)
-    while select.select([master], [], [], 0.05)[0]:
-        try:
-            if not os.read(master, 4096):
+        drain_until(master, b"(Pdb)", deadline)
+    os.write(master, commands[-1])
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.05)
+        if r:
+            try:
+                if not os.read(master, 4096):
+                    break
+            except OSError:
                 break
-        except OSError:
+        if proc.poll() is not None:
             break
+    rc = proc.wait(timeout=2)
     echo_after = bool(termios.tcgetattr(slave)[3] & termios.ECHO)
     os.close(slave)
     os.close(master)
@@ -428,6 +461,9 @@ assert echo_fix, "fixecho failed to restore termios.ECHO on PTY"
 print("PDB_PTY_ECHO_OK")
 ' "$hostile_cwd" "${WORK_TMP}/sample_target.py" 2>&1
   ) || pty_pdb_rc=$?
+  if [[ "$pty_pdb_rc" -ne 0 ]]; then
+    printf "     [Debug] pdbrc PTY output: %s\n" "${pty_pdb_out:0:400}" >&2
+  fi
   assert_exit_code 0 "$pty_pdb_rc" "SEC-028: real PTY pdbrc fixecho test exits 0"
   assert_contains "PDB_PTY_ECHO_OK" "$pty_pdb_out" "SEC-028: pdbrc startup preserves masked ECHO and fixecho restores termios.ECHO on real PTY"
   assert_not_exists "$sentinel_hit" "SEC-007/028: real PTY pdbrc fixecho never imported hostile CWD modules"
@@ -1512,11 +1548,19 @@ test_sec042_inputrc_history() {
     bash -c '
       set -o emacs
       bind -f "$1"
+      echo "BASH_MAJOR=${BASH_VERSINFO[0]}"
+      echo "BASH_MINOR=${BASH_VERSINFO[1]}"
       bind -v
     ' _ "$inputrc" 2>&1
   ) || bind_rc=$?
   assert_exit_code 0 "$bind_rc" "SEC-042: readline bind -f inputrc.symlink exits 0"
-  assert_contains "set enable-bracketed-paste on" "$bind_out" "SEC-042: readline actually enables bracketed paste from inputrc.symlink"
+  assert_contains "set completion-ignore-case on" "$bind_out" "SEC-042: readline applies completion-ignore-case from inputrc.symlink"
+  assert_contains "set bell-style none" "$bind_out" "SEC-042: readline applies bell-style none from inputrc.symlink"
+  if [[ "$bind_out" == *"set enable-bracketed-paste "* ]] || ! [[ "$bind_out" == *"BASH_MAJOR=3"* ]]; then
+    assert_contains "set enable-bracketed-paste on" "$bind_out" "SEC-042: readline actually enables bracketed paste from inputrc.symlink"
+  else
+    pass "SEC-042: Bash 3.x (Readline 5.2) parses inputrc.symlink cleanly (bracketed paste requires Readline 7.0+)"
+  fi
 
   local hist_out hist_rc=0
   hist_out=$(

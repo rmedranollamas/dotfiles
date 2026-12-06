@@ -20,9 +20,9 @@ TIER_START=$(get_time_ns)
 tier_header "${TIER_NAME}" "<${SLA_MS}ms"
 
 TMP_DIR="$(mktemp -d -t dotfiles_sec_tools_XXXXXX 2>/dev/null || mktemp -d "/tmp/dotfiles_sec_tools_XXXXXX")"
-TMUX_TEST_TMPDIR="${TMP_DIR}/tmux_tmp"
-mkdir -p "${TMUX_TEST_TMPDIR}"
-chmod 700 "${TMUX_TEST_TMPDIR}"
+# Use a short /tmp path so tmux Unix socket paths stay well under macOS's 104-byte sun_path limit
+TMUX_SOCK_DIR="$(mktemp -d "/tmp/dftm.XXXXXX")"
+chmod 700 "${TMUX_SOCK_DIR}"
 TMUX_TEST_SOCKS=()
 
 # shellcheck disable=SC2317
@@ -30,10 +30,13 @@ cleanup() {
   local sock
   if command -v tmux >/dev/null 2>&1; then
     for sock in "${TMUX_TEST_SOCKS[@]:-}"; do
-      if [[ -n "${sock}" ]]; then
-        TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${sock}" kill-server >/dev/null 2>&1 || true
+      if [[ -n "${sock}" && -S "${sock}" ]]; then
+        tmux -S "${sock}" kill-server >/dev/null 2>&1 || true
       fi
     done
+  fi
+  if [[ -n "${TMUX_SOCK_DIR:-}" && -d "${TMUX_SOCK_DIR}" && "${TMUX_SOCK_DIR}" == "/tmp/dftm."* ]]; then
+    rm -rf "${TMUX_SOCK_DIR}"
   fi
   if [[ -n "${TMP_DIR:-}" && -d "${TMP_DIR}" && "${TMP_DIR}" == *"/dotfiles_sec_tools_"* ]]; then
     rm -rf "${TMP_DIR}"
@@ -921,12 +924,18 @@ if command -v tmux >/dev/null 2>&1; then
     local sock_suffix="$1"
     local path_env="$2"
     local expect_pattern="${3:-}"
-    local sock="dotfiles_test_$$_${sock_suffix}"
+    local sock="${TMUX_SOCK_DIR}/${sock_suffix}.sock"
     TMUX_TEST_SOCKS+=("${sock}")
 
     local rc=0
-    TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" PATH="${path_env}" \
-      tmux -L "${sock}" -f "${TMUX_CONF}" new-session -d -s sec_test 'sleep 30' >/dev/null 2>&1 || rc=$?
+    local tmux_err=""
+    tmux_err="$(
+      PATH="${path_env}" \
+        tmux -S "${sock}" -f "${TMUX_CONF}" new-session -d -s sec_test 'sleep 30' 2>&1
+    )" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+      printf "     [Debug] tmux (%s) failed: %s\n" "${sock_suffix}" "${tmux_err:0:300}" >&2
+    fi
     assert_eq 0 "${rc}" "SEC-047: tmux (${sock_suffix}) starts cleanly with tmux.conf.symlink"
 
     # Wait deterministically for background if-shell -b completion
@@ -934,7 +943,7 @@ if command -v tmux >/dev/null 2>&1; then
     local keys_probe=""
     while [[ "${i}" -lt 30 ]]; do
       if [[ -n "${expect_pattern}" ]]; then
-        keys_probe="$(TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${sock}" list-keys -T copy-mode 2>/dev/null || true)"
+        keys_probe="$(tmux -S "${sock}" list-keys -T copy-mode 2>/dev/null || true)"
         if [[ "${keys_probe}" == *"${expect_pattern}"* ]]; then
           break
         fi
@@ -951,15 +960,15 @@ if command -v tmux >/dev/null 2>&1; then
   query_tmux_copy_keys() {
     local sock="$1"
     local tbl="$2"
-    TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${sock}" list-keys -T "${tbl}" 2>/dev/null || true
+    tmux -S "${sock}" list-keys -T "${tbl}" 2>/dev/null || true
   }
 
   stop_tmux_branch() {
     local sock="$1"
     local label="$2"
-    TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${sock}" kill-server >/dev/null 2>&1 || true
+    tmux -S "${sock}" kill-server >/dev/null 2>&1 || true
     local list_rc=0
-    TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${sock}" list-sessions >/dev/null 2>&1 || list_rc=$?
+    tmux -S "${sock}" list-sessions >/dev/null 2>&1 || list_rc=$?
     assert_nonzero "${list_rc}" "tmux (${label}) server cleanly stopped (no leftover session)"
   }
 
@@ -1021,7 +1030,7 @@ if command -v tmux >/dev/null 2>&1; then
   start_tmux_branch "none" "${TMUX_BASE_BIN}" ""
   SOCK_NONE="${TMUX_ACTIVE_SOCK}"
   # Ensure nested if-shell -b checks finished via a short synchronous run-shell
-  TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${SOCK_NONE}" run-shell 'true' >/dev/null 2>&1 || true
+  tmux -S "${SOCK_NONE}" run-shell 'true' >/dev/null 2>&1 || true
 
   NONE_CM="$(query_tmux_copy_keys "${SOCK_NONE}" copy-mode)"
   NONE_CME="$(query_tmux_copy_keys "${SOCK_NONE}" copy-mode-emacs)"
@@ -1037,11 +1046,11 @@ if command -v tmux >/dev/null 2>&1; then
   fi
 
   # Also verify live tmux server/session/window options and prefix keybindings on this server
-  TMUX_SRV_OPTS="$(TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${SOCK_NONE}" show-options -s 2>/dev/null || true)"
-  TMUX_GLOB_OPTS="$(TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${SOCK_NONE}" show-options -g 2>/dev/null || true)"
-  TMUX_WIN_OPTS="$(TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${SOCK_NONE}" show-window-options -g 2>/dev/null || true)"
-  TMUX_PREFIX_KEYS="$(TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${SOCK_NONE}" list-keys -T prefix 2>/dev/null || true)"
-  TMUX_WIN_INDICES="$(TMUX_TMPDIR="${TMUX_TEST_TMPDIR}" tmux -L "${SOCK_NONE}" list-windows -t sec_test -F '#{window_index}' 2>/dev/null || true)"
+  TMUX_SRV_OPTS="$(tmux -S "${SOCK_NONE}" show-options -s 2>/dev/null || true)"
+  TMUX_GLOB_OPTS="$(tmux -S "${SOCK_NONE}" show-options -g 2>/dev/null || true)"
+  TMUX_WIN_OPTS="$(tmux -S "${SOCK_NONE}" show-window-options -g 2>/dev/null || true)"
+  TMUX_PREFIX_KEYS="$(tmux -S "${SOCK_NONE}" list-keys -T prefix 2>/dev/null || true)"
+  TMUX_WIN_INDICES="$(tmux -S "${SOCK_NONE}" list-windows -t sec_test -F '#{window_index}' 2>/dev/null || true)"
 
   assert_contains "set-clipboard off" "${TMUX_SRV_OPTS}" "SEC-047: tmux server set-clipboard is off"
   assert_contains "escape-time 0" "${TMUX_SRV_OPTS}" "tmux server escape-time is 0"
@@ -1049,7 +1058,7 @@ if command -v tmux >/dev/null 2>&1; then
   assert_contains "extended-keys on" "${TMUX_SRV_OPTS}" "tmux server extended-keys is on"
   assert_contains "focus-events on" "${TMUX_SRV_OPTS}" "tmux server focus-events is on"
 
-  assert_contains "allow-passthrough off" "${TMUX_WIN_OPTS}" "SEC-047: tmux allow-passthrough is off"
+  assert_contains "allow-passthrough off" "${TMUX_GLOB_OPTS}"$'\n'"${TMUX_WIN_OPTS}" "SEC-047: tmux allow-passthrough is off"
   assert_contains "base-index 1" "${TMUX_GLOB_OPTS}" "tmux global base-index is 1"
   assert_eq "1" "${TMUX_WIN_INDICES}" "tmux live initial window actually uses 1-based index (1)"
   assert_contains "history-limit 50000" "${TMUX_GLOB_OPTS}" "tmux history-limit is 50000"

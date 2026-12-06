@@ -688,6 +688,20 @@ EOF
   assert_contains "REFUSED_CWD=1" "$out" "python.sh _pipenv_completion refuses pipenv inside PWD"
   assert_contains "CWD_PWNED=0" "$out" "python.sh _pipenv_completion does not eval PWD pipenv"
 
+  local p_cwd_link="${adv_root}/p_cwd_link"
+  ln -sfn "$p_cwd" "$p_cwd_link"
+  rc=0
+  out=$(
+    cd "$p_cwd_link" && HOME="$p_home" PATH="${p_cwd_link}:/usr/bin:/bin" bash -c '
+      source "$1"
+      _pipenv_completion || echo "REFUSED_SYMCWD=1"
+      echo "SYMCWD_PWNED=${PIPENV_CWD_PWNED:-0}"
+    ' _ "${SANDBOX_REPO}/bash/bashrc.d.symlink/python.sh" 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "python.sh _pipenv_completion handles symlinked-CWD pipenv safely"
+  assert_contains "REFUSED_SYMCWD=1" "$out" "python.sh _pipenv_completion refuses pipenv inside symlinked PWD"
+  assert_contains "SYMCWD_PWNED=0" "$out" "python.sh _pipenv_completion does not eval symlinked-PWD pipenv"
+
   cat <<'EOF' > "${p_writable}/pipenv"
 #!/bin/sh
 echo "export PIPENV_WRITABLE_PWNED=1"
