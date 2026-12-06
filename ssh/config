@@ -18,10 +18,14 @@ Host github.com gist.github.com
     ControlPath ~/.ssh/cm-%C
     ControlPersist 300
 
+Host raspi2 raspi2.* 100.80.40.125
+    Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes256-ctr
+
 # Hardened Global Defaults
 Host *
     KbdInteractiveAuthentication no
     CheckHostIP no
+    Ciphers aes256-gcm@openssh.com,chacha20-poly1305@openssh.com,aes256-ctr
     Compression no
     ControlMaster no
     ControlPath ~/.ssh/cm-%C
