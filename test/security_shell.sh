@@ -416,8 +416,19 @@ def run_pdb_pty(commands):
     attrs[3] &= ~termios.ECHO
     termios.tcsetattr(slave, termios.TCSANOW, attrs)
     assert not (termios.tcgetattr(slave)[3] & termios.ECHO), "ECHO failed to disable"
+    # Use real pdb.Pdb reading ~/.pdbrc with use_rawinput=False so macOS BSD libedit
+    # does not mutate termios.ECHO inside input() independently of pdbrc.symlink.
+    # Strip CWD from initial sys.path before pdb.__init__ (matching `python3 -m pdb target`
+    # when target is outside CWD); the fixecho test explicitly re-injects "." and CWD
+    # into sys.path before invoking fixecho to verify SEC-007 sanitization.
     proc = subprocess.Popen(
-        ["python3", "-m", "pdb", target],
+        [
+            "python3", "-c",
+            "import sys; sys.path = [x for x in sys.path if x not in (\"\", \".\")]; "
+            "import pdb; p = pdb.Pdb(); p.use_rawinput = False; "
+            "p.run(compile(open(sys.argv[1]).read(), sys.argv[1], \"exec\"))",
+            target,
+        ],
         stdin=slave, stdout=slave, stderr=slave,
         cwd=hostile_cwd, env=child_env,
         close_fds=True, start_new_session=True,
