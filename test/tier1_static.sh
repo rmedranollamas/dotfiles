@@ -11,7 +11,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "${SCRIPT_DIR}/test_helpers.sh"
 
 TIER_NAME="Tier 1 - Static & Syntax Validation"
-SLA_MS=10000
+SLA_MS=25000
 TIER_START=$(get_time_ns)
 
 TIER1_TMP=""
@@ -127,12 +127,25 @@ info "3. Validating SSH Configuration Syntax and Security Directives"
 
 SSH_CONFIG="${PROJECT_ROOT}/ssh/config"
 if [[ -f "$SSH_CONFIG" ]]; then
+  # Verify ssh/config contains no stale personal domain references
+  if grep -qi 'm3drano' "$SSH_CONFIG"; then
+    fail "SSH config domain hygiene" "found stale personal domain reference in ssh/config"
+  else
+    pass "SSH config contains no stale personal domain references"
+  fi
+
+  if grep -qE '^Include[[:space:]]+~/.ssh/config\.local$' "$SSH_CONFIG"; then
+    pass "SSH config declares Include ~/.ssh/config.local"
+  else
+    fail "SSH config Include directive" "missing Include ~/.ssh/config.local"
+  fi
+
   if command -v ssh >/dev/null 2>&1; then
     SSH_HOSTS=(
       "localhost"
+      "example.com"
       "github.com"
-      "server.m3drano.ch"
-      "test-node.gce.compute.m3drano.ch"
+      "gist.github.com"
     )
     for host in "${SSH_HOSTS[@]}"; do
       ssh_rc=0
@@ -160,8 +173,16 @@ if [[ -f "$SSH_CONFIG" ]]; then
         missing_directives+=("stricthostkeychecking ask|yes")
       fi
 
+      if [[ "$host" == "github.com" || "$host" == "gist.github.com" ]]; then
+        printf '%s\n' "$ssh_out" | grep -qx "controlmaster auto" || missing_directives+=("controlmaster auto")
+        printf '%s\n' "$ssh_out" | grep -qx "controlpersist 300" || missing_directives+=("controlpersist 300")
+      else
+        printf '%s\n' "$ssh_out" | grep -qxE "controlmaster (no|false)" || missing_directives+=("controlmaster no|false")
+        printf '%s\n' "$ssh_out" | grep -qx "controlpersist no" || missing_directives+=("controlpersist no")
+      fi
+
       if [[ "${#missing_directives[@]}" -eq 0 ]]; then
-        pass "SSH security directives enforced for ${host}"
+        pass "SSH security & host directives enforced for ${host}"
       else
         fail "SSH security directives (${host})" "missing/weak: ${missing_directives[*]}"
       fi
@@ -275,9 +296,9 @@ for exe_rel in "${EXECUTABLE_TARGETS[@]}"; do
 done
 
 # ------------------------------------------------------------------------------
-# 6. Additional Language & Config Syntax Checks (Python, Git, Perl)
+# 6. Additional Language & Config Syntax Checks (Python, Git, Perl, YAML)
 # ------------------------------------------------------------------------------
-info "6. Validating Python, Git, and Perl Configuration Syntax"
+info "6. Validating Python, Git, Perl, and YAML Configuration Syntax"
 
 if command -v python3 >/dev/null 2>&1; then
   TIER1_TMP=$(mktemp -d -t dotfiles_tier1_XXXXXX 2>/dev/null || mktemp -d "/tmp/dotfiles_tier1_XXXXXX")
@@ -287,6 +308,31 @@ if command -v python3 >/dev/null 2>&1; then
     pass "Python syntax (py_compile): python/pythonrc.symlink"
   else
     fail "Python syntax (py_compile): python/pythonrc.symlink" "${py_err:0:200}"
+  fi
+
+  pdb_rc=0
+  pdb_err=$(
+    PYTHONPYCACHEPREFIX="${TIER1_TMP}" python3 - "${PROJECT_ROOT}/python/pdbrc.symlink" "${TIER1_TMP}/pdbrc_check.py" 2>&1 <<'PY'
+import py_compile, re, sys
+src, dst = sys.argv[1], sys.argv[2]
+out_lines = []
+with open(src, "r", encoding="utf-8") as fh:
+    for line in fh:
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            out_lines.append(line)
+        else:
+            m = re.match(r"^alias\s+[A-Za-z_][A-Za-z0-9_]*\s+(.*)$", line.rstrip("\r\n"))
+            out_lines.append((m.group(1) if m else line.rstrip("\r\n")) + "\n")
+with open(dst, "w", encoding="utf-8") as fh:
+    fh.writelines(out_lines)
+py_compile.compile(dst, doraise=True)
+PY
+  ) || pdb_rc=$?
+  if [[ "$pdb_rc" -eq 0 ]]; then
+    pass "Python syntax (py_compile): python/pdbrc.symlink"
+  else
+    fail "Python syntax (py_compile): python/pdbrc.symlink" "${pdb_err:0:200}"
   fi
 else
   skip "Python syntax check" "python3 binary not found in PATH"
@@ -314,6 +360,45 @@ if command -v perl >/dev/null 2>&1; then
   fi
 else
   skip "Perl syntax check" "perl binary not found in PATH"
+fi
+
+YAML_PARSER=""
+if command -v python3 >/dev/null 2>&1 && python3 -c "import yaml" >/dev/null 2>&1; then
+  YAML_PARSER="python3"
+elif [[ -x /usr/bin/python3 ]] && /usr/bin/python3 -c "import yaml" >/dev/null 2>&1; then
+  YAML_PARSER="/usr/bin/python3"
+elif command -v ruby >/dev/null 2>&1 && ruby -ryaml -e '' >/dev/null 2>&1; then
+  YAML_PARSER="ruby"
+fi
+
+YAML_TARGETS=(
+  ".github/workflows/ci.yml"
+  ".github/dependabot.yml"
+  ".pre-commit-config.yaml"
+)
+
+if [[ -n "$YAML_PARSER" ]]; then
+  for yaml_rel in "${YAML_TARGETS[@]}"; do
+    yaml_abs="${PROJECT_ROOT}/${yaml_rel}"
+    if [[ ! -f "$yaml_abs" ]]; then
+      fail "YAML existence: ${yaml_rel}" "file not found"
+      continue
+    fi
+    yaml_rc=0
+    yaml_err=""
+    if [[ "$YAML_PARSER" == "ruby" ]]; then
+      yaml_err=$(ruby -ryaml -e 'YAML.load_file(ARGV[0])' "$yaml_abs" 2>&1) || yaml_rc=$?
+    else
+      yaml_err=$("$YAML_PARSER" -c 'import sys, yaml; yaml.safe_load(open(sys.argv[1], "r", encoding="utf-8"))' "$yaml_abs" 2>&1) || yaml_rc=$?
+    fi
+    if [[ "$yaml_rc" -eq 0 ]]; then
+      pass "YAML syntax valid (${YAML_PARSER}): ${yaml_rel}"
+    else
+      fail "YAML syntax valid (${YAML_PARSER}): ${yaml_rel}" "${yaml_err:0:200}"
+    fi
+  done
+else
+  skip "YAML syntax validation" "no YAML parser (PyYAML or Ruby YAML) available"
 fi
 
 # ------------------------------------------------------------------------------

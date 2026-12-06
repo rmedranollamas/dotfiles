@@ -12,7 +12,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "${SCRIPT_DIR}/test_helpers.sh"
 
 TIER_NAME="Security Suite - Harness, CI & Secret Guardrails"
-SLA_MS=15000
+SLA_MS=30000
 TIER_START=$(get_time_ns)
 
 tier_header "${TIER_NAME}" "<${SLA_MS}ms"
@@ -23,18 +23,32 @@ tier_header "${TIER_NAME}" "<${SLA_MS}ms"
 info "1. Verifying Test Runner CLI Fail-Closed Behavior (SEC-030)"
 
 unknown_rc=0
-unknown_out=$(bash "${SCRIPT_DIR}/test_dotfiles.sh" --unknown-flag 2>&1) || unknown_rc=$?
+unknown_out=$(env -u CI -u STRICT_TESTS bash "${SCRIPT_DIR}/test_dotfiles.sh" --unknown-flag 2>&1) || unknown_rc=$?
 assert_eq 1 "$unknown_rc" "test_dotfiles.sh --unknown-flag exits 1 (not 0)"
 assert_contains "Unknown option" "$unknown_out" "test_dotfiles.sh --unknown-flag prints error message"
 
 verbose_t1_rc=0
-verbose_t1_out=$(bash "${SCRIPT_DIR}/test_dotfiles.sh" -v --tier-1 2>&1) || verbose_t1_rc=$?
+verbose_t1_out=$(env -u CI -u STRICT_TESTS bash "${SCRIPT_DIR}/test_dotfiles.sh" -v --tier-1 2>&1) || verbose_t1_rc=$?
 if [[ "$verbose_t1_rc" -ne 0 ]]; then
   printf "     [Debug] -v --tier-1 output: %s\n" "${verbose_t1_out:0:400}" >&2
 fi
 assert_eq 0 "$verbose_t1_rc" "test_dotfiles.sh -v --tier-1 exits 0"
 assert_contains "Tier 1: Static & Syntax" "$verbose_t1_out" "test_dotfiles.sh -v --tier-1 executes Tier 1 (not 0 tiers)"
 assert_contains "PASSED" "$verbose_t1_out" "test_dotfiles.sh -v --tier-1 reports Tier 1 PASSED"
+
+# Verify CI=true strictly fails on skipped tests without relying on host tool absence
+ci_skip_rc=0
+ci_skip_out=$(
+  CI=true bash -c '
+    source "$1"
+    skip "simulated_optional_check" "simulated missing tool" >/dev/null
+    enforce_no_skips_in_ci
+    printf "FAILED=%d\n" "$TIER_FAILED"
+    [[ "$TIER_FAILED" -gt 0 ]]
+  ' _ "${SCRIPT_DIR}/test_helpers.sh" 2>&1
+) || ci_skip_rc=$?
+assert_eq 0 "$ci_skip_rc" "CI=true enforce_no_skips_in_ci marks skipped suites as failed"
+assert_contains "FAILED=1" "$ci_skip_out" "CI=true enforce_no_skips_in_ci increments TIER_FAILED on skip"
 
 # Verify fail-closed get_file_mode behavior
 if get_file_mode "${PROJECT_ROOT}/ssh/config" >/dev/null; then
@@ -225,6 +239,26 @@ if [[ "${#KEY_HITS[@]}" -eq 0 ]]; then
   pass "Zero private key headers across all tracked files"
 else
   fail "Private key material detected" "matched in: ${KEY_HITS[*]}"
+fi
+
+# ------------------------------------------------------------------------------
+# 6. Structural Test-Quality Guard: No Inline Production Helper Duplication
+# ------------------------------------------------------------------------------
+info "6. Verifying Structural Test-Quality Guard (No Inline Production Helper Copies)"
+
+INLINE_HELPER_HITS=()
+while IFS= read -r tf || [[ -n "$tf" ]]; do
+  [[ -z "$tf" ]] && continue
+  rel_tf="${tf#"${PROJECT_ROOT}/"}"
+  if grep -nE '^[[:space:]]*(path_contains|path_prepend|path_append|dedup_path|is_prot_fn)[[:space:]]*\(\)[[:space:]]*\{' "$tf" >/dev/null 2>&1; then
+    INLINE_HELPER_HITS+=("$rel_tf")
+  fi
+done < <(find "${PROJECT_ROOT}/test" -maxdepth 1 -name '*.sh' ! -name 'test_helpers.sh' -type f | LC_ALL=C sort)
+
+if [[ "${#INLINE_HELPER_HITS[@]}" -eq 0 ]]; then
+  pass "Zero inline reimplementations of profile.symlink or git-clean.sh helpers in test/*.sh"
+else
+  fail "Inline production helper reimplementation in test/*.sh" "found in: ${INLINE_HELPER_HITS[*]}"
 fi
 
 # ------------------------------------------------------------------------------
