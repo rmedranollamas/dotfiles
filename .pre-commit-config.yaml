@@ -24,6 +24,47 @@ repos:
         language: system
         files: ^bash/(bash_profile|bashrc|profile)\.symlink$
 
+      - id: python-syntax
+        name: Check Python syntax (pythonrc / pdbrc)
+        entry: |
+          python3 -c 'import os, py_compile, re, shutil, sys, tempfile
+          td = tempfile.mkdtemp()
+          try:
+              for idx, path in enumerate(sys.argv[1:]):
+                  cfile = os.path.join(td, f"out_{idx}.pyc")
+                  if path.endswith("pdbrc.symlink"):
+                      out = []
+                      with open(path, "r", encoding="utf-8") as fh:
+                          for line in fh:
+                              s = line.lstrip()
+                              if not s or s.startswith("#"):
+                                  out.append(line)
+                              else:
+                                  m = re.match(r"^alias\s+[A-Za-z_][A-Za-z0-9_]*\s+(.*)$", line.rstrip("\r\n"))
+                                  out.append((m.group(1) if m else line.rstrip("\r\n")) + "\n")
+                      tmp_py = os.path.join(td, f"pdbrc_{idx}.py")
+                      with open(tmp_py, "w", encoding="utf-8") as out_fh:
+                          out_fh.writelines(out)
+                      py_compile.compile(tmp_py, cfile=cfile, doraise=True)
+                  else:
+                      py_compile.compile(path, cfile=cfile, doraise=True)
+          finally:
+              shutil.rmtree(td, ignore_errors=True)'
+        language: system
+        files: ^python/(pythonrc|pdbrc)\.symlink$
+
+      - id: git-config-syntax
+        name: Check Git config syntax (git config --list)
+        entry: bash -c 'for f in "$@"; do git config --file "$f" --list >/dev/null || exit 1; done' --
+        language: system
+        files: ^git/gitconfig\.symlink$
+
+      - id: perl-latexmkrc-syntax
+        name: Check Perl syntax (perl -c)
+        entry: perl -c
+        language: system
+        files: ^misc/latexmkrc\.symlink$
+
       - id: detect-private-key
         name: Detect private key headers
         entry: bash -c 'pat="BEGIN [A-Z0-9 ]*PRI""VATE KEY"; if grep -nE "$pat" "$@"; then exit 1; fi' --

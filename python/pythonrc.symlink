@@ -56,13 +56,21 @@ def _dotfiles_setup_pythonrc():
         else:
             readline.parse_and_bind("tab: complete")
 
+        # Neutralize CPython's default site.register_readline() hook so it cannot
+        # bypass our symlink check and write to a symlinked ~/.python_history.
+        if hasattr(sys, "__interactivehook__"):
+            sys.__interactivehook__ = lambda: None
+
         histfile = os.path.join(os.path.expanduser("~"), ".python_history")
 
         def _ensure_private_history(path):
             try:
                 if os.path.islink(path):
                     return False
-                if not os.path.exists(path):
+                if os.path.exists(path):
+                    if not os.path.isfile(path):
+                        return False
+                else:
                     flags = os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
                     fd = os.open(path, flags, 0o600)
                     os.close(fd)
@@ -71,23 +79,25 @@ def _dotfiles_setup_pythonrc():
             except OSError:
                 return False
 
+        def _save_history(path=histfile, _os=os, _rl=readline):
+            try:
+                if _os.path.islink(path):
+                    return
+                if _os.path.exists(path) and not _os.path.isfile(path):
+                    return
+                _rl.write_history_file(path)
+                if not _os.path.islink(path):
+                    _os.chmod(path, 0o600)
+            except OSError:
+                pass
+
         if _ensure_private_history(histfile):
             if readline.get_current_history_length() == 0:
                 try:
                     readline.read_history_file(histfile)
                 except OSError:
                     pass
-
-        def _save_history(path=histfile, _os=os, _rl=readline):
-            try:
-                if _os.path.islink(path):
-                    return
-                _rl.write_history_file(path)
-                _os.chmod(path, 0o600)
-            except OSError:
-                pass
-
-        atexit.register(_save_history)
+            atexit.register(_save_history)
     finally:
         sys.path[:] = orig_path
 

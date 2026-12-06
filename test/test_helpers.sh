@@ -34,6 +34,7 @@ else
   DIM=''
   NC=''
 fi
+export GREEN RED BLUE CYAN YELLOW MAGENTA BOLD DIM NC
 
 # Counters
 TOTAL_PASSED=0
@@ -113,6 +114,12 @@ tier_summary() {
 
   printf "  %b%s Summary: %d passed, %d failed, %d skipped (%d ms, SLA: %b)%b\n" \
     "${DIM}" "$tier_name" "$TIER_PASSED" "$TIER_FAILED" "$TIER_SKIPPED" "$duration_ms" "$sla_status" "${NC}"
+
+  if [[ -n "${DOTFILES_TEST_STATS_FILE:-}" ]]; then
+    printf '%s\t%d\t%d\t%d\t%d\t%d\n' \
+      "$tier_name" "$TIER_PASSED" "$TIER_FAILED" "$TIER_SKIPPED" "$duration_ms" "$sla_ms" \
+      > "${DOTFILES_TEST_STATS_FILE}" 2>/dev/null || true
+  fi
 }
 
 # Fail-closed enforcement for skipped tests in CI or strict mode
@@ -184,6 +191,19 @@ assert_contains() {
   fi
 }
 
+assert_not_contains() {
+  local needle="$1"
+  local haystack="$2"
+  local desc="${3:-}"
+  [[ -n "$desc" ]] || desc="output does not contain '$needle'"
+
+  if [[ "$haystack" != *"$needle"* ]]; then
+    pass "$desc"
+  else
+    fail "$desc" "output unexpectedly contained '$needle'"
+  fi
+}
+
 assert_match() {
   local pattern="$1"
   local string="$2"
@@ -208,6 +228,17 @@ assert_exit_code() {
   fi
 }
 
+assert_nonzero() {
+  local actual_code="$1"
+  local desc="${2:-command exited non-zero}"
+
+  if [[ "$actual_code" =~ ^[0-9]+$ ]] && [[ "$actual_code" -ne 0 ]]; then
+    pass "$desc"
+  else
+    fail "$desc" "expected non-zero exit code, got '$actual_code'"
+  fi
+}
+
 assert_file_exists() {
   local file_path="$1"
   local desc="${2:-file $file_path exists}"
@@ -216,6 +247,43 @@ assert_file_exists() {
     pass "$desc"
   else
     fail "$desc" "file not found at $file_path"
+  fi
+}
+
+assert_not_exists() {
+  local target_path="$1"
+  local desc="${2:-path $target_path does not exist}"
+
+  if [[ ! -e "$target_path" && ! -L "$target_path" ]]; then
+    pass "$desc"
+  else
+    fail "$desc" "unexpected path exists at $target_path"
+  fi
+}
+
+assert_file_mode() {
+  local follow_flag=""
+  if [[ "${1:-}" == "-L" ]]; then
+    follow_flag="-L"
+    shift
+  fi
+  local target_path="$1"
+  local expected_mode="$2"
+  local desc="${3:-mode of $target_path is $expected_mode}"
+  local actual_mode=""
+
+  if [[ -n "$follow_flag" ]]; then
+    actual_mode="$(get_file_mode -L "$target_path" || true)"
+  else
+    actual_mode="$(get_file_mode "$target_path" || true)"
+  fi
+
+  if [[ -z "$actual_mode" ]]; then
+    fail "$desc" "unable to determine file mode for $target_path"
+  elif [[ "$actual_mode" == "$expected_mode" ]]; then
+    pass "$desc"
+  else
+    fail "$desc" "expected mode '$expected_mode', got '$actual_mode'"
   fi
 }
 
@@ -254,10 +322,80 @@ assert_symlink() {
   fi
 }
 
+# Dynamically load production path_* and dedup_path functions from bash/profile.symlink
+load_profile_path_helpers() {
+  local profile_file="${1:-${PROJECT_ROOT}/bash/profile.symlink}"
+  if [[ ! -f "$profile_file" ]]; then
+    echo "load_profile_path_helpers: profile file not found: $profile_file" >&2
+    return 1
+  fi
+
+  local extracted
+  extracted=$(
+    awk '
+      /^(path_contains|path_prepend|path_append|dedup_path)\(\)[[:space:]]*\{/ {
+        in_fn = 1
+      }
+      in_fn {
+        print
+        if (/^\}[[:space:]]*$/) {
+          in_fn = 0
+        }
+      }
+    ' "$profile_file"
+  )
+
+  if [[ -z "$extracted" ]]; then
+    echo "load_profile_path_helpers: failed to extract path helpers from $profile_file" >&2
+    return 1
+  fi
+
+  eval "$extracted"
+
+  local fn
+  for fn in path_contains path_prepend path_append dedup_path; do
+    if ! declare -F "$fn" >/dev/null 2>&1; then
+      echo "load_profile_path_helpers: missing function '$fn' in $profile_file" >&2
+      return 1
+    fi
+  done
+}
+
 # Sandbox isolation helpers
 create_test_sandbox() {
   SANDBOX_HOME="$(mktemp -d -t dotfiles_sandbox_XXXXXX 2>/dev/null || mktemp -d "/tmp/dotfiles_sandbox_XXXXXX")"
   export SANDBOX_HOME
+}
+
+# Create isolated HOME + XDG directory structure under <base_dir>
+make_sandbox_home() {
+  local base_dir="${1:-}"
+  if [[ -z "$base_dir" ]]; then
+    echo "make_sandbox_home: base_dir argument required" >&2
+    return 1
+  fi
+
+  mkdir -p \
+    "${base_dir}" \
+    "${base_dir}/.config" \
+    "${base_dir}/.cache" \
+    "${base_dir}/.local" \
+    "${base_dir}/.local/state" \
+    "${base_dir}/.local/share"
+  chmod 700 \
+    "${base_dir}" \
+    "${base_dir}/.config" \
+    "${base_dir}/.cache" \
+    "${base_dir}/.local" \
+    "${base_dir}/.local/state" \
+    "${base_dir}/.local/share"
+
+  SANDBOX_HOME="${base_dir}"
+  SANDBOX_XDG_CONFIG_HOME="${base_dir}/.config"
+  SANDBOX_XDG_CACHE_HOME="${base_dir}/.cache"
+  SANDBOX_XDG_STATE_HOME="${base_dir}/.local/state"
+  SANDBOX_XDG_DATA_HOME="${base_dir}/.local/share"
+  export SANDBOX_HOME SANDBOX_XDG_CONFIG_HOME SANDBOX_XDG_CACHE_HOME SANDBOX_XDG_STATE_HOME SANDBOX_XDG_DATA_HOME
 }
 
 # Copy repository into sandbox so tests never mutate $PROJECT_ROOT or host OS

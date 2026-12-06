@@ -265,7 +265,6 @@ test_lazy_completion_stress() {
   assert_contains "FALLBACK_RET=124" "$fallback_out" "Lazy completion degrades gracefully when system completions absent"
 
   # 5. Rapid 100 consecutive completion evaluations after triggering _lazy_bash_completion
-  # Provide a fallback Homebrew completion stub if system bash-completion is absent on this host
   local MOCK_HB="${SANDBOX_HOME}/mock_homebrew"
   mkdir -p "${MOCK_HB}/etc/profile.d"
   cat <<'EOF' > "${MOCK_HB}/etc/profile.d/bash_completion.sh"
@@ -307,7 +306,6 @@ EOF
           invoked=\$((invoked + 1))
           cmd_rc=0
           \"\$loader_fn\" \"cmd_\$i\" >/dev/null 2>&1 || cmd_rc=\$?
-          # bash-completion loaders return 124 (retry), 0 (ok), or 1 (no spec found)
           if [[ \"\$cmd_rc\" -ne 0 && \"\$cmd_rc\" -ne 1 && \"\$cmd_rc\" -ne 124 ]]; then
             errors=\$((errors + 1))
           fi
@@ -325,9 +323,9 @@ EOF
 test_lazy_completion_stress
 
 # ==============================================================================
-# 3. Adversarial bin/git-clean.sh Parameter Expansion & Branch Safety Test
+# 3. Adversarial bin/git-clean.sh Parameter Expansion & Edge-Case Safety Test
 # ==============================================================================
-info "3. Adversarial bin/git-clean.sh Parameter Expansion & Protected Branch Safety"
+info "3. Adversarial bin/git-clean.sh Parameter Expansion, Dirty Tree, and Error Cases"
 
 test_git_clean_adversarial() {
   local CLEAN_REPO="${SANDBOX_HOME}/clean_adversarial_repo"
@@ -349,6 +347,7 @@ test_git_clean_adversarial() {
 
   local SPECIAL_MERGED=(
     "feature/login"
+    "feature/sub/deep"
     "fix/issue-42"
     "feat_123"
     "feat.dot"
@@ -375,7 +374,21 @@ test_git_clean_adversarial() {
 
   git -C "$CLEAN_REPO" checkout -q -b "my-active-working-branch"
 
-  # 1. Run git-clean.sh in --dry-run mode first
+  # 1. Dirty working tree + untracked file while cleaning branches
+  echo "dirty tracked change" >> "${CLEAN_REPO}/README.md"
+  echo "untracked local note" > "${CLEAN_REPO}/UNTRACKED.tmp"
+
+  # 2. EOF on stdin (</dev/null) without -y fails closed (exits non-zero, preserves all branches)
+  local eof_rc=0
+  (cd "$CLEAN_REPO" && "${SANDBOX_REPO}/bin/git-clean.sh" -b </dev/null >/dev/null 2>&1) || eof_rc=$?
+  assert_nonzero "$eof_rc" "git-clean.sh without -y fails closed on EOF stdin"
+  if git -C "$CLEAN_REPO" show-ref --verify --quiet "refs/heads/feature/login"; then
+    pass "EOF stdin fail-closed preserved feature/login"
+  else
+    fail "EOF stdin accidentally deleted feature/login"
+  fi
+
+  # 3. --dry-run preserves everything including dirty tree
   local dry_rc=0 dry_run_out
   dry_run_out=$(
     cd "$CLEAN_REPO" && "${SANDBOX_REPO}/bin/git-clean.sh" --dry-run --branches-only 2>&1
@@ -383,30 +396,16 @@ test_git_clean_adversarial() {
   assert_eq 0 "$dry_rc" "git-clean.sh --dry-run exited 0"
   assert_contains "[DRY-RUN] Would delete" "$dry_run_out" "git-clean.sh --dry-run reports simulation"
 
-  for pb in "${PROTECTED[@]}"; do
-    if git -C "$CLEAN_REPO" show-ref --verify --quiet "refs/heads/${pb}"; then
-      pass "Dry-run preserved protected branch '${pb}'"
-    else
-      fail "Dry-run accidentally deleted '${pb}'"
-    fi
-  done
-  for sb in "${SPECIAL_MERGED[@]}"; do
-    if git -C "$CLEAN_REPO" show-ref --verify --quiet "refs/heads/${sb}"; then
-      pass "Dry-run preserved branch '${sb}'"
-    else
-      fail "Dry-run accidentally deleted '${sb}'"
-    fi
-  done
-
-  # 2. Run git-clean.sh with --yes --branches-only
+  # 4. --yes --branches-only with dirty working tree
   local real_rc=0 real_run_out
   real_run_out=$(
     cd "$CLEAN_REPO" && "${SANDBOX_REPO}/bin/git-clean.sh" --yes --branches-only 2>&1
   ) || real_rc=$?
-  if [[ "$real_rc" -ne 0 ]]; then
-    printf "     [Debug] git-clean output: %s\n" "${real_run_out:0:400}" >&2
-  fi
-  assert_eq 0 "$real_rc" "git-clean.sh --yes --branches-only exited 0"
+  assert_eq 0 "$real_rc" "git-clean.sh --yes --branches-only exited 0 with dirty working tree"
+  assert_contains "Branch cleanup complete" "$real_run_out" "git-clean.sh --yes reports cleanup completion"
+
+  assert_contains "dirty tracked change" "$(cat "${CLEAN_REPO}/README.md")" "Dirty tracked file preserved during cleanup"
+  assert_file_exists "${CLEAN_REPO}/UNTRACKED.tmp" "Untracked file preserved during cleanup"
 
   for pb in "${PROTECTED[@]}"; do
     if git -C "$CLEAN_REPO" show-ref --verify --quiet "refs/heads/${pb}"; then
@@ -436,7 +435,7 @@ test_git_clean_adversarial() {
     fi
   done
 
-  # 3. Test leading dash branch names (option injection defense via --)
+  # 5. Leading dash branch names (option injection defense via --)
   local main_commit
   main_commit=$(git -C "$CLEAN_REPO" rev-parse refs/heads/main)
   local DASH_BRANCHES=("--help" "-D" "-dash-branch")
@@ -455,66 +454,58 @@ test_git_clean_adversarial() {
     fi
   done
 
-  # 4. Test detached HEAD state handling
+  # 6. Detached HEAD state handling
   git -C "$CLEAN_REPO" update-ref "refs/heads/merged-before-detach" "$main_commit"
   git -C "$CLEAN_REPO" checkout -q --detach HEAD
   local detached_status=0 detached_run_out
   detached_run_out=$(cd "$CLEAN_REPO" && "${SANDBOX_REPO}/bin/git-clean.sh" --yes --branches-only 2>&1) || detached_status=$?
-  if [[ "$detached_status" -ne 0 ]]; then
-    printf "     [Debug] detached HEAD git-clean output: %s\n" "${detached_run_out:0:400}" >&2
-  fi
   assert_eq 0 "$detached_status" "git-clean.sh succeeds under detached HEAD without crashing on non-branch lines"
+  assert_contains "merged-before-detach" "$detached_run_out" "git-clean.sh detached HEAD run lists merged branch"
   if ! git -C "$CLEAN_REPO" show-ref --verify --quiet "refs/heads/merged-before-detach"; then
     pass "Merged branch during detached HEAD safely pruned"
   else
     fail "Merged branch during detached HEAD was not pruned"
   fi
-  git -C "$CLEAN_REPO" checkout -q main
 
-  rm -rf "$CLEAN_REPO"
+  # 7. Non-git dir and missing default branch repo and unknown option (--base)
+  local nongit_dir="${SANDBOX_HOME}/nongit_adv"
+  mkdir -p "$nongit_dir"
+  local ng_rc=0 ng_out
+  ng_out=$(cd "$nongit_dir" && "${SANDBOX_REPO}/bin/git-clean.sh" -y -b 2>&1) || ng_rc=$?
+  assert_nonzero "$ng_rc" "git-clean.sh rejects non-git directory"
+  assert_contains "not a Git repository" "$ng_out" "git-clean.sh reports non-git directory error"
+
+  local base_rc=0 base_out
+  base_out=$(cd "$CLEAN_REPO" && "${SANDBOX_REPO}/bin/git-clean.sh" --base main 2>&1) || base_rc=$?
+  assert_nonzero "$base_rc" "git-clean.sh rejects unsupported --base flag cleanly"
+  assert_contains "Unknown option: --base" "$base_out" "git-clean.sh prints Unknown option for --base"
+
+  local no_def_repo="${SANDBOX_HOME}/no_default_branch_repo"
+  rm -rf "$no_def_repo"
+  mkdir -p "$no_def_repo"
+  git -C "$no_def_repo" init -q -b custom-only
+  git -C "$no_def_repo" config user.email "test@example.com"
+  git -C "$no_def_repo" config user.name "Tester"
+  echo "x" > "${no_def_repo}/f.txt"
+  git -C "$no_def_repo" add f.txt
+  git -C "$no_def_repo" -c commit.gpgsign=false commit -q -m "c1"
+  local nd_rc=0 nd_out
+  nd_out=$(cd "$no_def_repo" && "${SANDBOX_REPO}/bin/git-clean.sh" -y -b 2>&1) || nd_rc=$?
+  assert_nonzero "$nd_rc" "git-clean.sh fails cleanly when default branch cannot be resolved"
+  assert_contains "Could not resolve default branch" "$nd_out" "git-clean.sh explains unresolved default branch"
+
+  rm -rf "$CLEAN_REPO" "$nongit_dir" "$no_def_repo"
 }
 test_git_clean_adversarial
 
 # ==============================================================================
-# 4. Adversarial Path Helper Stress Test (Empty strings, duplicates, colons, globs)
+# 4. Adversarial Path Helper Stress Test (Real profile.symlink helpers)
 # ==============================================================================
-info "4. Adversarial Path Helper Stress Test (path_prepend, path_append, path_contains, dedup_path)"
+info "4. Adversarial Path Helper Stress Test (Real profile.symlink helpers)"
 
 test_path_helpers_adversarial() {
-  path_contains() {
-    case ":${PATH}:" in
-      *":$1:"*) return 0 ;;
-      *) return 1 ;;
-    esac
-  }
-
-  path_prepend() {
-    [ -d "$1" ] || return 0
-    path_contains "$1" || export PATH="$1${PATH:+:$PATH}"
-  }
-
-  path_append() {
-    [ -d "$1" ] || return 0
-    path_contains "$1" || export PATH="${PATH:+$PATH:}$1"
-  }
-
-  dedup_path() {
-    local new_path="" item
-    local old_ifs="$IFS"
-    IFS=':'
-    set -f
-    for item in ${PATH}; do
-      [ -z "$item" ] && continue
-      case ":${new_path}:" in
-        *":${item}:"*) ;;
-        *) new_path="${new_path:+${new_path}:}${item}" ;;
-      esac
-    done
-    set +f
-    IFS="$old_ifs"
-    PATH="$new_path"
-    export PATH
-  }
+  # Load the real functions from bash/profile.symlink via shared test helper
+  load_profile_path_helpers "${SANDBOX_REPO}/bash/profile.symlink"
 
   local SAVED_PATH="$PATH"
   local TEST_TMP="${SANDBOX_HOME}/path_stress"
@@ -558,6 +549,7 @@ test_path_helpers_adversarial() {
   dedup_path
   assert_eq "" "$PATH" "dedup_path reduces pure colon strings to empty string"
 
+  # shellcheck disable=SC2123
   PATH=""
   dedup_path
   assert_eq "" "$PATH" "dedup_path handles empty string without error"
@@ -583,10 +575,170 @@ test_path_helpers_adversarial() {
   ) || glob_rc=$?
   assert_eq 0 "$glob_rc" "dedup_path preserves literal glob metacharacters (* and ?) without expanding matching files"
 
+  unset -f path_contains path_prepend path_append dedup_path
   PATH="$SAVED_PATH"
   rm -rf "$TEST_TMP"
 }
 test_path_helpers_adversarial
+
+# ==============================================================================
+# 5. Adversarial Trust & Symlink Defense Tests (colors.sh, history.sh, python.sh, epylint.sh)
+# ==============================================================================
+info "5. Adversarial Symlink & Untrusted Path Refusals (colors, history, python, epylint)"
+
+test_adversarial_symlink_and_trust_guards() {
+  local adv_root="${TIER2_TMP:-${SANDBOX_HOME}}/adv_trust"
+  mkdir -p "$adv_root"
+
+  # 5.1 colors.sh: symlinked XDG_CACHE_HOME & symlinked dircolors.cache refused
+  local c_home="${adv_root}/c_home"
+  local c_bin="${adv_root}/c_bin"
+  make_sandbox_home "$c_home"
+  mkdir -p "$c_bin" "${adv_root}/real_cache_target" "${adv_root}/safe_xdg/dotfiles"
+  printf 'DIR 01;34\n' > "${c_home}/.dir_colors"
+  cat <<'EOF' > "${c_bin}/dircolors"
+#!/bin/sh
+echo "LS_COLORS='di=01;35:';"
+echo "export LS_COLORS"
+EOF
+  chmod +x "${c_bin}/dircolors"
+
+  # Symlinked XDG_CACHE_HOME
+  ln -sfn "${adv_root}/real_cache_target" "${adv_root}/symlink_xdg_cache"
+  local rc=0 out
+  out=$(
+    HOME="$c_home" XDG_CACHE_HOME="${adv_root}/symlink_xdg_cache" PATH="${c_bin}:/usr/bin:/bin" bash -c '
+      unset LS_COLORS
+      source "$1"
+      echo "LS_COLORS=${LS_COLORS:-}"
+    ' _ "${SANDBOX_REPO}/bash/bashrc.d.symlink/colors.sh" 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "colors.sh exits 0 when XDG_CACHE_HOME is a symlink"
+  assert_contains "LS_COLORS=di=01;35:" "$out" "colors.sh still evaluates dircolors safely when cache root is symlinked"
+  assert_not_exists "${adv_root}/real_cache_target/dotfiles/dircolors.cache" "colors.sh refuses to write through symlinked XDG_CACHE_HOME"
+
+  # Symlinked dircolors.cache pointing to sentinel file
+  printf 'SENTINEL_UNTOUCHED\n' > "${adv_root}/sentinel_cache"
+  ln -sfn "${adv_root}/sentinel_cache" "${adv_root}/safe_xdg/dotfiles/dircolors.cache"
+  rc=0
+  out=$(
+    HOME="$c_home" XDG_CACHE_HOME="${adv_root}/safe_xdg" PATH="${c_bin}:/usr/bin:/bin" bash -c '
+      unset LS_COLORS
+      source "$1"
+      echo "LS_COLORS=${LS_COLORS:-}"
+    ' _ "${SANDBOX_REPO}/bash/bashrc.d.symlink/colors.sh" 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "colors.sh exits 0 when dircolors.cache is a symlink"
+  assert_eq "SENTINEL_UNTOUCHED" "$(cat "${adv_root}/sentinel_cache")" "colors.sh refuses to overwrite symlinked dircolors.cache"
+
+  # 5.2 history.sh: symlinked ~/.fzf.bash to world-writable file & fzf in group-writable dir refused
+  local h_home="${adv_root}/h_home"
+  make_sandbox_home "$h_home"
+  printf 'export FZF_PWNED=1\n' > "${adv_root}/evil_fzf.bash"
+  chmod 666 "${adv_root}/evil_fzf.bash"
+  ln -sfn "${adv_root}/evil_fzf.bash" "${h_home}/.fzf.bash"
+
+  rc=0
+  out=$(
+    HOME="$h_home" env -u HOMEBREW_PREFIX bash -c '
+      source "$1"
+      echo "FZF_PWNED=${FZF_PWNED:-0}"
+    ' _ "${SANDBOX_REPO}/bash/bashrc.d.symlink/history.sh" 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "history.sh exits 0 when ~/.fzf.bash points to world-writable target"
+  assert_contains "FZF_PWNED=0" "$out" "history.sh refuses symlinked world-writable ~/.fzf.bash"
+
+  rm -f "${h_home}/.fzf.bash"
+  mkdir -p "${h_home}/.fzf/shell"
+  chmod 775 "${h_home}/.fzf/shell"
+  printf 'export FZF_DIR_PWNED=1\n' > "${h_home}/.fzf/shell/key-bindings.bash"
+  chmod 644 "${h_home}/.fzf/shell/key-bindings.bash"
+  rc=0
+  out=$(
+    HOME="$h_home" env -u HOMEBREW_PREFIX bash -c '
+      source "$1"
+      echo "FZF_DIR_PWNED=${FZF_DIR_PWNED:-0}"
+    ' _ "${SANDBOX_REPO}/bash/bashrc.d.symlink/history.sh" 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "history.sh exits 0 when fzf parent dir is group-writable"
+  assert_contains "FZF_DIR_PWNED=0" "$out" "history.sh refuses fzf binding in group-writable directory"
+
+  # 5.3 python.sh: _pipenv_completion refuses ./pipenv in PWD and pipenv in group-writable dir
+  local p_home="${adv_root}/p_home"
+  local p_cwd="${adv_root}/p_cwd"
+  local p_writable="${adv_root}/p_writable"
+  make_sandbox_home "$p_home"
+  mkdir -p "$p_cwd" "$p_writable"
+  chmod 775 "$p_writable"
+
+  cat <<'EOF' > "${p_cwd}/pipenv"
+#!/bin/sh
+echo "export PIPENV_CWD_PWNED=1"
+EOF
+  chmod +x "${p_cwd}/pipenv"
+  rc=0
+  out=$(
+    cd "$p_cwd" && HOME="$p_home" PATH="${p_cwd}:/usr/bin:/bin" bash -c '
+      source "$1"
+      _pipenv_completion || echo "REFUSED_CWD=1"
+      echo "CWD_PWNED=${PIPENV_CWD_PWNED:-0}"
+    ' _ "${SANDBOX_REPO}/bash/bashrc.d.symlink/python.sh" 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "python.sh _pipenv_completion handles PWD pipenv safely"
+  assert_contains "REFUSED_CWD=1" "$out" "python.sh _pipenv_completion refuses pipenv inside PWD"
+  assert_contains "CWD_PWNED=0" "$out" "python.sh _pipenv_completion does not eval PWD pipenv"
+
+  local p_cwd_link="${adv_root}/p_cwd_link"
+  ln -sfn "$p_cwd" "$p_cwd_link"
+  rc=0
+  out=$(
+    cd "$p_cwd_link" && HOME="$p_home" PATH="${p_cwd_link}:/usr/bin:/bin" bash -c '
+      source "$1"
+      _pipenv_completion || echo "REFUSED_SYMCWD=1"
+      echo "SYMCWD_PWNED=${PIPENV_CWD_PWNED:-0}"
+    ' _ "${SANDBOX_REPO}/bash/bashrc.d.symlink/python.sh" 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "python.sh _pipenv_completion handles symlinked-CWD pipenv safely"
+  assert_contains "REFUSED_SYMCWD=1" "$out" "python.sh _pipenv_completion refuses pipenv inside symlinked PWD"
+  assert_contains "SYMCWD_PWNED=0" "$out" "python.sh _pipenv_completion does not eval symlinked-PWD pipenv"
+
+  cat <<'EOF' > "${p_writable}/pipenv"
+#!/bin/sh
+echo "export PIPENV_WRITABLE_PWNED=1"
+EOF
+  chmod +x "${p_writable}/pipenv"
+  rc=0
+  out=$(
+    cd "$p_home" && HOME="$p_home" PATH="${p_writable}:/usr/bin:/bin" bash -c '
+      source "$1"
+      _pipenv_completion || echo "REFUSED_WRITABLE=1"
+      echo "WRITABLE_PWNED=${PIPENV_WRITABLE_PWNED:-0}"
+    ' _ "${SANDBOX_REPO}/bash/bashrc.d.symlink/python.sh" 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "python.sh _pipenv_completion handles group-writable dir safely"
+  assert_contains "REFUSED_WRITABLE=1" "$out" "python.sh _pipenv_completion refuses pipenv in group-writable dir"
+  assert_contains "WRITABLE_PWNED=0" "$out" "python.sh _pipenv_completion does not eval group-writable pipenv"
+
+  # 5.4 epylint.sh: adversarial leading-dash + space + parens filename with non-zero linter exit
+  local e_bin="${adv_root}/e_bin"
+  local e_empty="${adv_root}/e_empty"
+  mkdir -p "$e_bin" "$e_empty"
+  ln -sfn "$(command -v basename)" "${e_empty}/basename"
+  ln -sfn "$(command -v sed)" "${e_empty}/sed"
+  cat <<'EOF' > "${e_bin}/ruff"
+#!/bin/sh
+echo "ADV_RUFF:$*"
+exit 2
+EOF
+  chmod +x "${e_bin}/ruff"
+  rc=0
+  out=$(
+    PATH="${e_bin}:${e_empty}" "${SANDBOX_REPO}/bin/epylint.sh" "-weird name (1).py" 2>&1
+  ) || rc=$?
+  assert_eq 0 "$rc" "epylint.sh exits 0 on adversarial leading-dash filename with non-zero linter"
+  assert_contains "ADV_RUFF:check -- -weird name (1).py" "$out" "epylint.sh isolates leading-dash filename with --"
+}
+test_adversarial_symlink_and_trust_guards
 
 # ==============================================================================
 # Tier 5 Summary

@@ -13,14 +13,18 @@ fi
 # Lazy load pipenv completion only when pipenv resolves to a trusted binary
 if command -v pipenv >/dev/null 2>&1; then
   _pipenv_completion() {
-    local pipenv_bin pipenv_real pipenv_dir info owner mode my_uid comp_script
+    local pipenv_bin pipenv_real pipenv_dir cwd_real info owner mode my_uid comp_script
     pipenv_bin="$(type -P pipenv 2>/dev/null || true)"
     if [[ -z "$pipenv_bin" || "$pipenv_bin" != /* || ! -f "$pipenv_bin" ]]; then
       return 1
     fi
+    cwd_real="$(pwd -P 2>/dev/null || printf '%s' "$PWD")"
     pipenv_real="$(readlink -f "$pipenv_bin" 2>/dev/null || printf '%s' "$pipenv_bin")"
+    case "$pipenv_bin" in
+      "${PWD}/"*|"${cwd_real}/"*|./*) return 1 ;;
+    esac
     case "$pipenv_real" in
-      "${PWD}/"*|./*) return 1 ;;
+      "${PWD}/"*|"${cwd_real}/"*|./*) return 1 ;;
     esac
 
     my_uid="${UID:-$(id -u)}"
