@@ -10,8 +10,11 @@ else
 fi
 
 # Stop using Ctrl+S for stopping.
-[[ -t 0 ]] && stty stop ""
+[[ -t 0 ]] && stty stop undef
 
 # Check the window size after each command and, if necessary,
-# update the values of LINES and COLUMNS. Enable globstar for recursive globbing.
-shopt -s checkwinsize globstar
+# update the values of LINES and COLUMNS. Enable globstar on Bash 4+.
+shopt -s checkwinsize
+if (( BASH_VERSINFO[0] >= 4 )); then
+  shopt -s globstar
+fi
